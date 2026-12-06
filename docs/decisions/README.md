@@ -41,6 +41,7 @@ Cada ADR deve conter, no mínimo:
 | [ADR-001](./ADR-001-youtube-first-vs-licensed-catalog.md) | YouTube-first vs. Catálogo licenciado (karaokê) | **Accepted** | 2026-10-04 |
 | [ADR-002](./ADR-002-player-isolated-by-token-and-kiosk-only.md) | Player isolado por token de capacidade + gate humano obrigatório (kiosk-only) | **Accepted** | 2026-10-04 |
 | [ADR-003](./ADR-003-rls-as-primary-wall-plus-rpcs-security-definer.md) | RLS como parede primária + RPCs `security definer` + travas bypass-proof | **Accepted** | 2026-10-04 |
+| [ADR-004](./ADR-004-tv-pairing-por-codigo.md) | Pareamento de TV por código substitui o token na URL (emenda ao ADR-002) | **Accepted** | 2026-12-01 |
 
 ## Referências
 

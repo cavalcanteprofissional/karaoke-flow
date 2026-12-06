@@ -2,8 +2,9 @@
 
 import { useMemo, useState } from "react";
 
+import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Mic2, Store } from "lucide-react";
+import { Mic2, Store, Tv } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -127,6 +128,12 @@ export function Onboarding() {
           >
             <Mic2 className="size-5" />
             {dict.onboarding.sing}
+          </Button>
+          <Button asChild size="lg" variant="outline" className="w-full gap-3">
+            <Link href="/tv" aria-label={dict.onboarding.openTv}>
+              <Tv className="size-5" />
+              {dict.onboarding.openTv}
+            </Link>
           </Button>
         </div>
 

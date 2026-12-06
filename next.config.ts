@@ -1,4 +1,4 @@
-import { networkInterfaces } from "node:os";
+import { hostname, networkInterfaces } from "node:os";
 import type { NextConfig } from "next";
 
 /**
@@ -26,7 +26,11 @@ function devOriginsFromNetwork(): string[] {
       if (address.family === "IPv4" && !address.internal) hosts.push(address.address);
     }
   }
-  return hosts;
+  const name = hostname().toLowerCase();
+  if (name) {
+    hosts.push(name, `${name}.local`);
+  }
+  return Array.from(new Set(hosts));
 }
 
 const nextConfig: NextConfig = {

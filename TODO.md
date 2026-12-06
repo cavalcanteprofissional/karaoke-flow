@@ -22,6 +22,122 @@ Plano de implementação faseado para reconstrução do projeto a partir da `kar
 
 > A ampliação da **bateria de testes** acompanha as fases (ver seção "Plano de testes por fase" abaixo).
 
+## Documentação — README profissional (2026-12-06)
+
+- [x] **Reescrever o `README.md`** com thumbnail no topo, badges de stack/CI/
+      versão/licença, sumário, screenshots, funcionalidades por persona,
+      arquitetura em Mermaid, setup, testes, status/roadmap, documentação,
+      versionamento e segurança. Removido o apêndice de credenciais de
+      integração; configuração fica em [`.env.example`](./.env.example) e
+      [`CONTRIBUTING.md`](./CONTRIBUTING.md).
+- [x] **Sincronizar `CHANGELOG.md` e `TODO.md`** com a entrega e com o estado
+      atual: `0.1.0` sem tag, **893 testes em 74 arquivos**, gates verdes.
+- [ ] **Conferir no GitHub**, após o push, a renderização de badges, imagens e
+      âncoras do sumário; ajustar apenas se algo quebrar no renderizador.
+
+---
+
+## Plano registrado em 2026-12-01 — Frente competitiva: Karaokê Brasil (dossiê + paridade + TV por código)
+
+> **Origem:** pedido do PO (2026-12-01) para analisar o concorrente direto
+> `https://karaokebrasil.net.br/` e transformar a leitura em produto. Dossiê
+> completo em [`docs/produto/analise-concorrente-karaokebrasil.md`](./docs/produto/analise-concorrente-karaokebrasil.md)
+> (complementa [`estado-da-arte.md`](./docs/produto/estado-da-arte.md)).
+> **Modelo:** híbrido (open-source/self-host + camada comercial).
+> **Decisões travadas com o PO:** página da TV em **rota nova `/tv`**; pareamento
+> por código **coexiste** com o link por token atual (`?token=` continua válido).
+
+**Fases:**
+
+- [x] **Fase A — Dossiê competitivo (concluída em 2026-12-01).** Doc publicado com
+      retrato do concorrente, matriz feature-by-feature, gaps priorizados,
+      estratégia de diferenciação, auditoria de UX/UI da landing e alvo de
+      engenharia reversa do pareamento de TV.
+- [ ] **Fase B — Quick wins (P0 baratos).** Busca karaokê-first explícita + busca
+      tolerante (acento/ordem) + populares primeiro; checar "colar link do YouTube".
+      Ref: dossiê §6 (P0.4).
+- [ ] **Fase C — Comercial (P0).** Relatório do dono (cantores/músicas/pico/retorno)
+      e monetização (assinatura/avulso além do PIX de doação). Ref: §6 (P0.2/P0.3).
+- [x] **Fase D — Pareamento de TV por código `/tv` (P0).** **Spec entregue em
+      2026-12-01:** [`docs/engenharia/tv-pairing-por-codigo.md`](./docs/engenharia/tv-pairing-por-codigo.md)
+      (tabela `tv_pairings` com hash do token, RPCs `tv_create_pairing`/
+      `tv_pairing_status`/`tv_claim_pairing`/`tv_revoke_pairing`/`tv_list_pairings`,
+      overload de `player_room_id`/`get_player_state`/`claim_next_song`/
+      `release_current_item` com `p_device_token_hash`, TTL 10 min para `pending`,
+      uso único, `claim_attempts`, revogação, cookie `HttpOnly` e smoke SQL).
+      **Coexistir** com `?token=` (legado). ADR-004 substitui a emenda ao
+      [`ADR-002`](./docs/decisions/ADR-002-player-isolated-by-token-and-kiosk-only.md).
+      Ref: dossiê §8.
+- [~] **Fase D.1 — Implementação do pareamento de TV.** **Código entregue em
+      2026-12-01 (sessão interrompida — retomar daqui):** migration
+      `20261201000001_tv_pairings.sql` (enum/tabela/RLS deny-by-default/RPCs +
+      `tv_rename_pairing`), `src/lib/rooms/tv-pairing.ts`,
+      `tv-pairing-server.ts`, `tv-pairing-actions.ts`, rota `/tv`,
+      `tv-pairing-screen.tsx`, `playback-controls.tsx` (conectar/promover/
+      renomear/desconectar), `player-kiosk.tsx` com `deviceAuth/devicePrimary`,
+      `playback-actions.ts` com overloads por cookie, testes
+      (`tv-pairing.test.ts`, `tv-pairing-server.test.ts`, casos em
+      `playback-controls.test.tsx`) e `scripts/smoke-tv-pairing.sql` (25 casos).
+      `typecheck`/`format:check`/`test` (71 arq, 862) verdes.
+      **Bugs corrigidos (2026-12-01):** (a) `claim_next_song(text,uuid,uuid)`
+      (3-arg) reabria avanço por sessão, desfazendo `20261003000041` — guard
+      restaurado + caso 24 no smoke; (b) `expires_at` era `NOT NULL` mas
+      `tv_claim_pairing` seta `NULL` ao parear — migration + coluna no prod
+      ajustadas (`drop not null`). **Aplicado no prod `kskoipyzqcacccepcqpc`:**
+      migration OK, `npm run seed` OK, smoke 25/25 OK. **Em aberto (decisão):**
+      `release_current_item(text,uuid)` (2-arg) ainda aceita sessão por
+      `player_room_id` (pré-00041) — avaliar se alinha com o claim. **Nada
+      commitado; working tree sujo.**
+      _Próxima sessão (retomar):_ (1) subir `npm run dev` e executar o roteiro
+      manual `TESTING.md` §3.9·quinquies em `/tv` + `/salas/KARAOKEDOZE/player`;
+      (2) registrar resultado no CHANGELOG/TODO; (3) commitar e pushar a Fase D.1
+      (não incluir `.env.local`). Ref: spec §9–§10.
+- [ ] **Fase E — Retenção e aquisição (P1/P2).** App do cantor mínimo (conta `@`,
+      favoritas/histórico, posição/tempo, notificação "é sua vez"); multi-operador
+      (apresentador + cadastrador); QR da fila/música de espera/tela final;
+      reações/recados; **landing de vendas em rota própria** (manter `/` como Tela 1
+      do app, spec §2.5.1); SEO/blog/cidades. Ref: §6 (P1/P2) e §9.
+- [x] **Fase D.2 — Correções pós-D.1 + TV Lite (concluída em 2026-12-05).**
+      **Bugs:** (a) E394 no PC — o proxy redirecionava `POST` de Server Action
+      para `/login`; agora só `GET`/`HEAD` são redirecionados (`src/proxy.ts`,
+      testes de POST); (b) card de pareamento escondido atrás do `playerToken`
+      — `PlaybackControls` aceita `null` e a sala ganhou o atalho **Configurar
+      TV** (`/salas/<código>/player#tv`); (c) TV já pareada não mostra código
+      (comportamento esperado: kiosk); desconectar no painel ou revogar volta
+      ao código; (d) estilo quebrado no navegador da TV — **TV Lite** dedicada.
+      **TV Lite:** `isLegacyTvBrowser` (webOS/Chromium ≤ 110) redireciona `/tv`
+      para `/tv/lite`; a rota entrega HTML/CSS/JS ES5 (sem `oklch`/`dvh`/
+      `@layer`/`gap`/grid), com código, QR, player YouTube, fila e "Trancar TV";
+      `GET /api/tv/state` + `POST /api/tv/{claim,release}` usam as mesmas Server
+      Actions e o cookie `HttpOnly` do dispositivo, sem expor token/hash. O CSS
+      foi ajustado para o código de 6 dígitos não herdar `20px` do parágrafo
+      (96px/48px), e `#kf-start`/tela de desconexão ganharam estilo.
+      **Resiliência:** poll/claim/refresh com try/catch no kiosk, painel,
+      pareamento e `TvPairedPlayer` (volta ao código em revogação/expiração).
+      **Testes:** `tv-user-agent.test.ts`, `tv-lite.test.ts`, casos de token
+      nulo no painel e POST no proxy. `lint`/`typecheck`/`npm test` (893) e
+      `next build` verdes. Smoke local com `curl`: `POST /tv/lite` grava o
+      cookie `karaoke_tv` e mostra o código; `/api/tv/state` devolve `410
+      NOT_PAIRED` antes do pareamento; `/tv` com UA webOS faz `307 → /tv/lite`.
+      **Pendente:** validar em TV real (`TESTING.md`) e commitar/pushar (nada
+      commitado ainda).
+
+**Ondas sugeridas (ordem de entrega):**
+
+1. **Onda 1:** Fase D (TV por código) → Fase B (busca karaokê-first).
+2. **Onda 2:** Fase C (relatório do dono + monetização).
+3. **Onda 3:** Fase E (app do cantor mínimo → multi-operador → engajamento →
+   landing/SEO).
+
+**Não copiar (evitar o jogo de rede do concorrente):** base única de cantores entre
+casas, mapa público "karaokês na cidade", conquistas/temporadas, anúncios/mídia kit
+e backoffice completo — ver dossiê §7.2. **Não** replicar marca, texto, imagens ou
+código de terceiros.
+
+**Verificação por fase:** `npm run lint && npm run typecheck && npm run format:check && npm test`
+(+ `npx vitest run src/lib/theme/contrast.test.ts` em mudanças de UI; + smoke SQL
+em migrations).
+
 ---
 
 ## Plano registrado em 2026-10-13 — Fase 19: Modo no-stop (rodízio por rodadas)

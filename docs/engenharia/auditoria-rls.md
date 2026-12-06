@@ -180,8 +180,13 @@ exatamente onde uma coluna nova entra sem ninguém notar).
   autossuficiente, então não foi tocado aqui.
 - **Par de tenants (Fase 9, já planejado):** o `player_token` na URL é a credencial
   que o F2 expunha. A migration fecha a **leitura pela API**, mas a URL continua
-  carregando o segredo; pairing por código de 6 dígitos + cookie `HttpOnly` é a
-  correção de raiz.
+  carregando o segredo; **Fase D.1 implementada em 2026-12-01** — pairing por
+  código de 6 dígitos + cookie `HttpOnly` (`tv_pairings`) é a correção de raiz e
+  `?token=` fica como legado. Migration/smoke ainda **não aplicados** (falta
+  ambiente). **Bug registrado:** `claim_next_song` 3-arg não deve aceitar sessão
+  (guard 00041 restaurado na migration; smoke cobre). `release_current_item` 2-arg
+  ainda aceita sessão por decisão histórica em aberto. Ver
+  [`tv-pairing-por-codigo.md`](./tv-pairing-por-codigo.md).
 - **Player real numa TV:** continua fora de qualquer smoke (jsdom não prova
   autoplay/D-pad). Roteiro manual em [`TESTING.md`](../../TESTING.md) §3.9·quater.
 
@@ -200,6 +205,9 @@ node scripts/apply-sql.mjs scripts/smoke-playback.sql
 node scripts/apply-sql.mjs scripts/smoke-player-session.sql
 node scripts/apply-sql.mjs scripts/smoke-dev-role.sql
 node scripts/apply-sql.mjs scripts/smoke-profiles-public.sql
+
+# Fase D.1 (aplicar a migration 20261201000001 antes)
+node scripts/apply-sql.mjs scripts/smoke-tv-pairing.sql
 ```
 
 `smoke-rls-audit` imprime `ok`/`falhas`/`ataques_passando`/`legitimos_quebrados`

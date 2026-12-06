@@ -4,6 +4,7 @@ export type Dict = {
   onboarding: {
     sing: string;
     host: string;
+    openTv: string;
   };
   consent: {
     title: string;
@@ -18,6 +19,7 @@ const pt_BR: Dict = {
   onboarding: {
     sing: "Quero cantar",
     host: "Sou dono",
+    openTv: "Abrir na TV",
   },
   consent: {
     title: "Cookies e privacidade",
@@ -37,6 +39,7 @@ const en: Dict = {
   onboarding: {
     sing: "I want to sing",
     host: "I'm a host",
+    openTv: "Open on TV",
   },
   consent: {
     title: "Cookies & privacy",
@@ -54,6 +57,7 @@ const es: Dict = {
   onboarding: {
     sing: "Quiero cantar",
     host: "Soy dueño",
+    openTv: "Abrir en la TV",
   },
   consent: {
     title: "Cookies y privacidad",

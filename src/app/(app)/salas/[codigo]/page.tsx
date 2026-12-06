@@ -235,6 +235,14 @@ export default async function RoomPage({ params }: RoomPageProps) {
             </p>
           </div>
           <div className="flex flex-wrap justify-end gap-1.5">
+            {isHost && (
+              <Button asChild size="sm" variant="outline">
+                <Link href={`/salas/${room.code}/player#tv`}>
+                  <Tv className="size-3" />
+                  Configurar TV
+                </Link>
+              </Button>
+            )}
             {podeVerPlayer && (
               <Button asChild size="sm" variant="outline">
                 <Link href={`/player/${room.code}`}>

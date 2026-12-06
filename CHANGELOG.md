@@ -8,6 +8,131 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e o 
 
 ## [Unreleased]
 
+### Documentação — README profissional e docs sincronizados (2026-12-06)
+
+- **README reescrito** para uma apresentação mais amigável e profissional:
+  thumbnail no topo, badges de stack/CI/versão/licença, sumário, visão geral,
+  screenshots, funcionalidades por persona, arquitetura em Mermaid, setup,
+  testes, status/roadmap, documentação, versionamento e segurança.
+- **Estado atual explícito:** `0.1.0` em desenvolvimento, sem tag de release;
+  **893 testes em 74 arquivos**; `lint`, `typecheck`, `format:check`, `npm test`
+  e `next build` verdes. A validação manual em TV real continua pendente.
+- **Apêndice de credenciais de integração removido do README**; a configuração
+  de ambiente agora aponta para `.env.example` e para as seções de
+  `CONTRIBUTING.md`/`SECURITY.md`, sem IDs e detalhes operacionais no arquivo de
+  entrada.
+- **Navegação consolidada:** o README aponta para arquitetura, ADR-004/TV por
+  código, auditoria de RLS, pós-mortem de smoke, design system, `TESTING.md`,
+  `TODO.md`, `CHANGELOG.md` e docs de produto.
+- **Docs sincronizados:** `TODO.md` ganhou o bloco de documentação de 2026-12-06.
+
+### Correções — Erro E394, pareamento no celular e TV antiga (`/tv/lite`) (2026-12-05)
+
+- **E394 no PC (Server Action → `/login`):** o proxy redirecionava **qualquer**
+  requisição sem sessão para `/login`, inclusive `POST` de Server Action. O
+  cliente recebia HTML em vez do payload e o reducer do Next estourava com
+  `E394`. Agora só `GET`/`HEAD` são redirecionados; `POST` segue para a action,
+  que devolve erro de autorização em JSON. Coberto em `src/proxy.test.ts`
+  (`POST` autenticado/anônimo e falha do `getUser()`).
+- **Card "Conectar TV por código" sumia no celular:** o card vivia só em
+  `PlaybackControls`, atrás do `playerToken` legado. O painel agora renderiza o
+  card mesmo com `playerToken = null`, e a página da sala ganhou o atalho
+  **Configurar TV** (`/salas/<código>/player#tv`). Teste novo cobre o caso sem
+  token.
+- **Código não aparecia na TV já pareada:** a tela `/tv` pareada monta o kiosk
+  em vez do código — comportamento correto. Para conectar outra sala, o host
+  desconecta a TV no painel ou usa o novo fallback; a TV também volta sozinha
+  para o código quando o pareamento é revogado/expirado.
+- **Estilo quebrado no navegador da TV (webOS antigo):** o app usa Tailwind 4
+  (baseline Chromium 111+, `oklch`/`dvh`/`@layer`), que os navegadores de TVs LG
+  até 2020 (Chromium ≤ 68) não entendem. Entrou uma tela **TV Lite** dedicada:
+  - `isLegacyTvBrowser(ua)` detecta webOS com Chromium ≤ 110;
+  - `/tv` redireciona esse navegador para `/tv/lite` antes de tocar no banco;
+  - `/tv/lite` é HTML/CSS/JS puro (tabela, px, cores fixas, `XMLHttpRequest`,
+    ES5) com código de 6 dígitos, QR, player do YouTube, fila e "Trancar TV";
+  - `GET /api/tv/state` e `POST /api/tv/{claim,release}` devolvem JSON para o
+    polling/avanço, reutilizando as mesmas Server Actions e o cookie
+    `HttpOnly` do dispositivo (nada de token/hash no cliente).
+- **Correção de CSS (2026-12-06):** o código de 6 dígitos herdava `20px` de
+  `.kf-pair-wrap p`; os seletores passaram a `.kf-pair-wrap .kf-code`
+  (96px/48px), `.kf-overlay .kf-room-code`, `.kf-pair-wrap .kf-error/.kf-notice`.
+  `#kf-start` e a tela de desconexão ganharam estilo próprio. Smoke visual em
+  1280×720 e 390×844 sem overflow.
+- **Resiliência:** falhas de rede no poll/claim/refresh do kiosk, do painel e da
+  tela de pareamento não derrubam mais a TV (try/catch com retry no próximo
+  ciclo); `TvPairedPlayer` volta para o código quando o pareamento é
+  revogado/expirado.
+- **Docs/testes:** `CHANGELOG`, `TODO`, `README` e `TESTING.md` atualizados;
+  testes cobrem UA legado, helpers da TV Lite, HTML gerado e o card sem token.
+  `lint`, `typecheck`, `npm test` (893) e `next build` verdes. Smoke local via
+  `curl`: `POST /tv/lite` devolve `Set-Cookie` + código de 6 dígitos;
+  `GET /api/tv/state` responde `410 NOT_PAIRED` antes do pareamento; e `/tv`
+  com UA webOS responde `307 → /tv/lite`. **Pendente:** validação manual em TV real
+  (roteiro em `TESTING.md`), pois o agente não tem acesso ao aparelho.
+
+### Engenharia — Implementação do pareamento de TV por código `/tv` (2026-12-01)
+
+- **Fase D.1 entregue:** a TV pareada entra por `/tv` (código de 6 dígitos +
+  cookie `HttpOnly` `karaoke_tv`), sem token na URL; `?token=` continua como
+  legado. Modelo **uma principal + N secundárias** por sala: principal
+  avança/tranca, secundárias espelham com áudio local.
+- **Segurança:** o `device_token_hash` é credencial de RPC (pass-the-hash) e
+  **nunca** vai ao cliente. As Server Actions releem o cookie e calculam o
+  `sha256` no servidor; o kiosk recebe só `deviceAuth`/`devicePrimary`.
+- **Banco:** migration `20261201000001_tv_pairings.sql` (enum/tabela `tv_pairings`,
+  índices/RLS deny-by-default, `tv_create_pairing`/`tv_pairing_status`/
+  `tv_claim_pairing`/`tv_revoke_pairing`/`tv_promote_pairing`/`tv_list_pairings`,
+  overloads de `get_player_state`/`claim_next_song`/`release_current_item` com
+  `p_device_token_hash`, precedência token > dispositivo > sessão e guard
+  `not_primary`). Reparear revoga vínculos antigos do mesmo aparelho.
+- **UI:** `/tv` (código + poll de 3 s), `PlayerKiosk` com
+  `deviceAuth`/`devicePrimary` e card "Conectar TV por código" no painel
+  (conectar, promover, desconectar).
+- **Testes:** `tv-pairing.test.ts`, `tv-pairing-server.test.ts`, casos novos em
+  `playback-controls.test.tsx` e `scripts/smoke-tv-pairing.sql` (25 casos).
+  `lint`, `typecheck`, `format:check` e `npm test` verdes.
+- **Correção (2026-12-01):** `claim_next_song(text,uuid,uuid)` (3-arg) reabria
+  avanço de fila por sessão (`p_token` nulo), regressão contra
+  `20261003000041`; guard restaurado na migration e caso 24 no smoke.
+  `release_current_item(text,uuid)` (2-arg) permanece aceitando sessão por
+  `player_room_id` (comportamento pré-00041) — registrado como decisão em
+  aberto. **Pendente:** aplicar migration em local/staging, rodar smoke SQL
+  pós-seed e roteiro manual em TV real; nada commitado.
+- **Docs:** spec §5.1/§5.2/§5.3/§6.3 corrigidas (hash só no servidor,
+  `last_seen_at` 1×/min, repareamento revoga vínculo antigo); `README`,
+  `TESTING`, `auditoria-rls` §7, `TODO` e `ADR-004` atualizados.
+
+### Engenharia — Spec do pareamento de TV por código `/tv` (2026-12-01)
+
+- **Novo doc:** [`docs/engenharia/tv-pairing-por-codigo.md`](./docs/engenharia/tv-pairing-por-codigo.md)
+  — proposta (sem implementação) para a TV entrar por **código curto** em vez de
+  link com token na URL. Cobre: tabela `tv_pairings` (token só em hash), RPCs
+  `tv_create_pairing`/`tv_pairing_status`/`tv_claim_pairing`/`tv_revoke_pairing`/
+  `tv_list_pairings`, overloads de `player_room_id`/`get_player_state`/
+  `claim_next_song`/`release_current_item`, cookie `HttpOnly`, TTL/uso único/
+  revogação, mitigações de força bruta, smoke SQL e roteiro manual.
+- **Decisão de modelo:** pareamento por código é credencial de **dispositivo**
+  (não login/sessão) e **coexiste** com o `?token=` legado; rotacionar o link não
+  derruba mais a TV. **Pendente:** emenda ao `ADR-002` (hoje `Accepted` com token
+  na URL) antes de codar.
+- **Docs:** `TODO.md` registra a spec (Fase D) e a implementação (Fase D.1); o
+  dossiê §8 aponta para a spec.
+
+### Produto — Dossiê competitivo do Karaokê Brasil (2026-12-01)
+
+- **Novo doc:** [`docs/produto/analise-concorrente-karaokebrasil.md`](./docs/produto/analise-concorrente-karaokebrasil.md)
+  — retrato do concorrente direto (`karaokebrasil.net.br`) a partir de fontes
+  públicas: proposta/personas, mapa de produto (palco/TV, app do cantor/plateia,
+  central/backoffice, aquisição), planos e monetização, sinais técnicos, SEO/SEO
+  programático, compliance (LGPD/ECAD); matriz feature-by-feature contra este
+  repositório, gaps priorizados (P0/P1/P2), estratégia de diferenciação para o
+  modelo híbrido/self-host, auditoria de UX/UI da landing e o alvo de engenharia
+  reversa do **pareamento de TV por código de 6 dígitos** (Fase D).
+- **Decisões travadas com o PO (2026-12-01):** página da TV em **rota nova `/tv`**;
+  pareamento **coexiste** com o link por token atual (`?token=` continua válido).
+- **Docs:** `estado-da-arte.md` passa a apontar para o dossiê; `TODO.md` recebe o
+  bloco datado com as fases B–E; `README.md` inclui o dossiê no índice de produto.
+
 ### UX — Tela 1 (onboarding) e login OAuth: layout e disponibilidade (2026-10-15)
 
 - **Tela 1 reorganizada** (`src/components/onboarding/onboarding.tsx`): "Quero

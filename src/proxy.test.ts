@@ -20,8 +20,10 @@ vi.mock("@supabase/ssr", () => ({
   })),
 }));
 
-function request(path: string): NextRequest {
-  return new NextRequest(new URL(path, "http://localhost:3000"));
+type NextRequestInit = NonNullable<ConstructorParameters<typeof NextRequest>[1]>;
+
+function request(path: string, init?: NextRequestInit): NextRequest {
+  return new NextRequest(new URL(path, "http://localhost:3000"), init);
 }
 
 const ANONYMOUS = {
@@ -71,6 +73,25 @@ describe("proxy — sem sessão", () => {
     expect(new URL(res.headers.get("location")!).searchParams.get("next")).toBe(
       "/dashboard"
     );
+  });
+
+  it("não redireciona POST de Server Action sem sessão", async () => {
+    const res = await proxy(request("/salas/KARAOKE/player", { method: "POST" }));
+    expect(res.status).toBe(200);
+    expect(res.headers.get("location")).toBeNull();
+  });
+
+  it("não redireciona POST quando o Supabase Auth falha", async () => {
+    getUser.mockRejectedValueOnce(new Error("auth indisponível"));
+    const res = await proxy(request("/salas/KARAOKE/player", { method: "POST" }));
+    expect(res.status).toBe(200);
+    expect(res.headers.get("location")).toBeNull();
+  });
+
+  it("mantém o redirect de GET quando o Supabase Auth falha", async () => {
+    getUser.mockRejectedValueOnce(new Error("auth indisponível"));
+    const res = await proxy(request("/salas/KARAOKE"));
+    expect(new URL(res.headers.get("location")!).pathname).toBe("/login");
   });
 
   it("deixa rota pública passar direto", async () => {

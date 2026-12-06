@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 
 import { createClient } from "@/lib/supabase/server";
 import { normalizeRoomCode } from "@/lib/rooms/utils";
+import { readTvDeviceHash } from "./tv-pairing-server";
 import { parsePlayerState, playbackActionSchema, playerTokenSchema } from "./playback";
 import type { PlayerStateResult, PlaybackAction } from "./playback";
 
@@ -43,6 +44,23 @@ export async function getPlayerStateAction(
   const parsedToken = parsePlayerTokenArg(token);
 
   const supabase = await createClient();
+
+  // Token legado manda sozinho (link errado não cai para cookie/sessão).
+  if (!parsedToken) {
+    const deviceHash = await readTvDeviceHash();
+    if (deviceHash) {
+      const { data, error } = await supabase.rpc("get_player_state", {
+        p_room_code: code,
+        p_token: null,
+        p_device_token_hash: deviceHash,
+      });
+      if (!error && (data as { ok?: boolean } | null)?.ok === true) {
+        return parsePlayerState(data);
+      }
+      // Cookie velho/revogado não pode trancar o participante: tenta a sessão.
+    }
+  }
+
   const { data, error } = await supabase.rpc("get_player_state", {
     p_room_code: code,
     p_token: parsedToken,
@@ -94,11 +112,19 @@ export async function claimNextSongAction(
   const parsedToken = parsePlayerTokenArg(token);
 
   const supabase = await createClient();
-  const { data, error } = await supabase.rpc("claim_next_song", {
-    p_room_code: code,
-    p_token: parsedToken,
-    p_finished_item_id: finishedItemId ?? null,
-  });
+  const deviceHash = parsedToken ? null : await readTvDeviceHash();
+  const { data, error } = deviceHash
+    ? await supabase.rpc("claim_next_song", {
+        p_room_code: code,
+        p_token: null,
+        p_finished_item_id: finishedItemId ?? null,
+        p_device_token_hash: deviceHash,
+      })
+    : await supabase.rpc("claim_next_song", {
+        p_room_code: code,
+        p_token: parsedToken,
+        p_finished_item_id: finishedItemId ?? null,
+      });
 
   if (error) {
     return {
@@ -114,6 +140,13 @@ export async function claimNextSongAction(
     playback_status?: string;
   } | null;
   if (!result || result.ok !== true) {
+    if (result?.error === "not_primary") {
+      return {
+        ok: false,
+        error: "Esta TV é secundária: só a principal avança a fila.",
+        code: "NOT_PRIMARY",
+      };
+    }
     return {
       ok: false,
       error: result?.error ?? "Não foi possível avançar a fila.",
@@ -160,10 +193,17 @@ export async function releaseCurrentItemAction(
   const parsedToken = parsePlayerTokenArg(token);
 
   const supabase = await createClient();
-  const { data, error } = await supabase.rpc("release_current_item", {
-    p_room_code: code,
-    p_token: parsedToken,
-  });
+  const deviceHash = parsedToken ? null : await readTvDeviceHash();
+  const { data, error } = deviceHash
+    ? await supabase.rpc("release_current_item", {
+        p_room_code: code,
+        p_token: null,
+        p_device_token_hash: deviceHash,
+      })
+    : await supabase.rpc("release_current_item", {
+        p_room_code: code,
+        p_token: parsedToken,
+      });
 
   if (error) {
     return {
@@ -175,6 +215,13 @@ export async function releaseCurrentItemAction(
 
   const result = data as { ok?: boolean; error?: string; released?: boolean } | null;
   if (!result || result.ok !== true) {
+    if (result?.error === "not_primary") {
+      return {
+        ok: false,
+        error: "Esta TV é secundária: só a principal pode trancar.",
+        code: "NOT_PRIMARY",
+      };
+    }
     return {
       ok: false,
       error: result?.error ?? "Não foi possível liberar a música.",

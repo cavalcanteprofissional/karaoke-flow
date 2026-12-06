@@ -17,6 +17,24 @@ const mocks = vi.hoisted(() => ({
   onPlaybackChange: vi.fn(),
   toastError: vi.fn(),
   toastSuccess: vi.fn(),
+  listTvPairingsAction: vi.fn(),
+  claimTvPairingAction: vi.fn(),
+  promoteTvPairingAction: vi.fn(),
+  renameTvPairingAction: vi.fn(),
+  revokeTvPairingAction: vi.fn(),
+}));
+
+vi.mock("@/lib/rooms/tv-pairing-actions", () => ({
+  listTvPairingsAction: (...args: unknown[]) =>
+    mocks.listTvPairingsAction(...args) as unknown,
+  claimTvPairingAction: (...args: unknown[]) =>
+    mocks.claimTvPairingAction(...args) as unknown,
+  promoteTvPairingAction: (...args: unknown[]) =>
+    mocks.promoteTvPairingAction(...args) as unknown,
+  renameTvPairingAction: (...args: unknown[]) =>
+    mocks.renameTvPairingAction(...args) as unknown,
+  revokeTvPairingAction: (...args: unknown[]) =>
+    mocks.revokeTvPairingAction(...args) as unknown,
 }));
 
 vi.mock("@/lib/rooms/playback-actions", () => ({
@@ -65,6 +83,11 @@ describe("PlaybackControls", () => {
     mocks.setPlaybackAction.mockResolvedValue({ ok: true });
     mocks.rotatePlayerTokenAction.mockResolvedValue({ ok: true, token: NEW_TOKEN });
     mocks.announce.mockResolvedValue(undefined);
+    mocks.listTvPairingsAction.mockResolvedValue({ ok: true, pairings: [] });
+    mocks.claimTvPairingAction.mockResolvedValue({ ok: true, isPrimary: true });
+    mocks.promoteTvPairingAction.mockResolvedValue({ ok: true });
+    mocks.renameTvPairingAction.mockResolvedValue({ ok: true });
+    mocks.revokeTvPairingAction.mockResolvedValue({ ok: true });
   });
 
   afterEach(cleanup);
@@ -78,6 +101,18 @@ describe("PlaybackControls", () => {
     render(<PlaybackControls {...baseProps} />);
     const link = screen.getByRole("link", { name: /abrir player na tv/i });
     expect(link).toHaveAttribute("href", `/player/${ROOM_CODE}?token=${TOKEN}`);
+  });
+
+  it("mostra o pareamento por código mesmo sem token legado", () => {
+    render(<PlaybackControls {...baseProps} playerToken={null} />);
+    expect(screen.getByText(/conectar tv por código/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/código da tv/i)).toBeInTheDocument();
+    expect(
+      screen.queryByRole("link", { name: /abrir player na tv/i })
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /gerar link do player/i })
+    ).toBeInTheDocument();
   });
 
   it("pausando uma música tocando não anuncia nada quando o banco recusa", async () => {
@@ -198,6 +233,77 @@ describe("PlaybackControls", () => {
 
     await waitFor(() =>
       expect(mocks.toastError).toHaveBeenCalledWith(expect.stringContaining("barra"))
+    );
+  });
+
+  it("conecta uma TV pelo código de 6 dígitos", async () => {
+    render(<PlaybackControls {...baseProps} />);
+
+    const input = screen.getByLabelText(/código da tv/i);
+    fireEvent.change(input, { target: { value: "12a34 56" } });
+    expect(input).toHaveValue("123456");
+
+    fireEvent.submit(input.closest("form") as HTMLFormElement);
+
+    await waitFor(() =>
+      expect(mocks.claimTvPairingAction).toHaveBeenCalledWith(
+        ROOM_ID,
+        ROOM_CODE,
+        "123456"
+      )
+    );
+    await waitFor(() =>
+      expect(mocks.toastSuccess).toHaveBeenCalledWith(
+        expect.stringContaining("principal")
+      )
+    );
+  });
+
+  it("lista TVs conectadas e troca a principal", async () => {
+    mocks.listTvPairingsAction.mockResolvedValue({
+      ok: true,
+      pairings: [
+        {
+          id: "pair-1",
+          deviceLabel: "TV do palco",
+          isPrimary: true,
+          status: "paired",
+          createdAt: null,
+          pairedAt: null,
+          lastSeenAt: null,
+        },
+        {
+          id: "pair-2",
+          deviceLabel: "TV do lounge",
+          isPrimary: false,
+          status: "paired",
+          createdAt: null,
+          pairedAt: null,
+          lastSeenAt: null,
+        },
+      ],
+    });
+    render(<PlaybackControls {...baseProps} />);
+
+    expect(await screen.findByText("TV do palco")).toBeInTheDocument();
+    expect(screen.getByText("TV do lounge")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /tornar principal/i }));
+
+    await waitFor(() =>
+      expect(mocks.promoteTvPairingAction).toHaveBeenCalledWith("pair-2")
+    );
+
+    fireEvent.click(screen.getAllByRole("button", { name: /renomear tv/i })[0]);
+    fireEvent.change(screen.getByLabelText(/nome da tv/i), {
+      target: { value: "TV nova" },
+    });
+    fireEvent.submit(
+      screen.getByLabelText(/nome da tv/i).closest("form") as HTMLFormElement
+    );
+
+    await waitFor(() =>
+      expect(mocks.renameTvPairingAction).toHaveBeenCalledWith("pair-1", "TV nova")
     );
   });
 

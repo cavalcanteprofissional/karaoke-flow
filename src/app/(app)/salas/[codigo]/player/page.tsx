@@ -127,22 +127,15 @@ export default async function PlayerScreenPage({ params }: PlayerScreenProps) {
         <HostScreenNav roomCode={room.code} barCode={barRow?.code ?? null} />
       </section>
 
-      {/* Sem o token da TV não há link para montar, então os controles de
-          reprodução só aparecem com ele — passar `null` construiria uma URL
-          `/player/<código>?token=null` e o "copiar link" copiaria lixo. Na
-          prática o token sempre existe (o banco o gera); o que falta é a RPC,
-          e aí o sintoma é estes controles não aparecerem, e não um link quebrado. */}
-      {playerToken && (
-        <PlaybackControls
-          roomId={room.id}
-          roomCode={room.code}
-          playerToken={playerToken}
-          status={room.playback_status}
-          hasCurrent={Boolean(room.current_item_id)}
-          queueLength={queueInitial.filter((item) => item.status === "approved").length}
-          isHost
-        />
-      )}
+      <PlaybackControls
+        roomId={room.id}
+        roomCode={room.code}
+        playerToken={playerToken}
+        status={room.playback_status}
+        hasCurrent={Boolean(room.current_item_id)}
+        queueLength={queueInitial.filter((item) => item.status === "approved").length}
+        isHost
+      />
 
       <QueueList
         roomId={room.id}

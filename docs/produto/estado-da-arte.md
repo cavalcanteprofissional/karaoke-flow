@@ -46,6 +46,25 @@ Para avaliar soluções similares, consideramos os seguintes critérios:
 | [Karafun](https://www.karafun.com/pt) | Comercial (B2B/B2C) | Karaoke licenciado | Fila/Host | Staff | Kiosks/Terminais | **Muito forte** | **Sim** (B2B) | Limitado | Kiosks proprietários | Parcial | Proprietário | Padrão em bares (hardware+software). Forte em licenças/direitos autorais. Ecossistema fechado, menos "watch party" social e menos voltado a "público pede pelo próprio celular sem app instalado" com isolamento por tenant. |
 | [Stingray Karaoke](https://www.stingray.com/pt-br/karaoke) | Comercial (B2B) | Licenciado | Gestão (staff) | Staff | Profissional/Kiosks | **Muito forte** | **Sim** (B2B enterprise) | Limitado | Fechado | Fechado | Proprietário | Foco enterprise/B2B. Sem YouTube-first, sem QR por mesa como UX viral, sem modelo de fila pública pelo cliente com o nível de isolamento e hardening apresentados aqui. |
 
+### 3.3 Concorrente direto brasileiro — Karaokê Brasil
+
+Além dos players internacionais/OSS acima, há um **concorrente direto nacional**:
+o **Karaokê Brasil** (`karaokebrasil.net.br`), um SaaS de karaokê para bares,
+restaurantes e eventos. Ele cobre o mesmo loop operacional (TV/telão, celular do
+apresentador, fila por rodadas, busca karaokê-first) e acrescenta um **app de
+cantor/plateia** (conta `@`, favoritas, histórico, recados, reações, duetos,
+conquistas), **pareamento de TV por código de 6 dígitos**, relatório do dono,
+planos de assinatura e aquisição por **SEO programático** (páginas por cidade,
+blog, mídia kit).
+
+O estudo completo — retrato do concorrente, matriz feature-by-feature contra este
+repositório, gaps priorizados (P0/P1/P2), estratégia de diferenciação para o
+modelo híbrido/self-host, auditoria de UX/UI da landing e o alvo de engenharia
+reversa do pareamento de TV — está em
+[`analise-concorrente-karaokebrasil.md`](./analise-concorrente-karaokebrasil.md).
+Ele **complementa** (não substitui) a comparação de §3.1/§3.2, que continua sendo
+a referência para o posicionamento "watch-together + B2B" descrito em §5.
+
 ## 4. Lacunas no mercado
 
 Ao cruzar watch-together + karaokê + fluxo operacional de estabelecimento, identificam-se lacunas claras:
@@ -114,6 +133,7 @@ O modelo **YouTube-first** é intencional e pragmático. Deve permanecer explíc
 - [Stingray Karaoke](https://www.stingray.com/pt-br/karaoke) — karaokê enterprise
 - [YouTube IFrame Player API](https://developers.google.com/youtube/iframe_api_reference) — referência TOS/técnica
 - [YouTube Data API v3](https://developers.google.com/youtube/v3) — cotas/uso
+- [Karaokê Brasil](https://karaokebrasil.net.br/) — concorrente direto brasileiro (dossiê em [`analise-concorrente-karaokebrasil.md`](./analise-concorrente-karaokebrasil.md))
 
 ## 9. Conclusão
 

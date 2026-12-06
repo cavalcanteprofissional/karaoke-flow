@@ -407,6 +407,63 @@ Cada execução é um round-trip ao Management API contra um banco cujo estado n
 - [ ] Alvos de toque ≥ 44px no controller.
 - [ ] Tema escuro consistente no controller e na tela.
 
+### 3.9·quinquies Pareamento de TV por código (Fase D.1, 2026-12-01)
+
+> **O que é automatizável (já verde):** `tv-pairing.test.ts` (código/normalização/
+> precedência/erros/parse sem hash), `tv-pairing-server.test.ts` (token opaco,
+> sha256 hex, cookie `HttpOnly`/30 dias) e `playback-controls.test.tsx` (conectar
+> pelo código + promover principal). O contrato do banco está em
+> `scripts/smoke-tv-pairing.sql` (**25 casos**, `begin` … `rollback`); ele exige
+> aplicar antes a migration `20261201000001_tv_pairings.sql`.
+>
+> **O que só a TV real prova:** o código legível a 3 m, o D-pad no input e o
+> cookie sobrevivendo a desligar/religar o aparelho.
+
+**Roteiro manual**
+
+- [ ] Abrir `/tv` numa TV box/TV sem login → código de 6 dígitos grande + contagem de 10 min; nenhum token na URL.
+- [ ] No painel do host, card "Conectar TV por código": digitar o código → toast de TV conectada; a `/tv` vira o player sozinha (poll de 3 s) **sem recarregar**.
+- [ ] Primeira TV da sala entra como **principal** (avança/tranca); abrir uma segunda `/tv` e conectar → entra como **secundária**, toca o mesmo vídeo com áudio local e **não** mostra "Trancar TV".
+- [ ] Na secundária, tentar avançar/trancar (se o botão aparecer por regressão) → erro `not_primary`, fila intacta.
+- [ ] "Tornar principal" no painel → papéis trocam; a antiga secundária passa a controlar e a antiga principal para de avançar.
+- [ ] "Desconectar" a principal → a secundária mais antiga é promovida automaticamente; a TV desconectada volta a mostrar um **código novo**.
+- [ ] Desligar/religar a TV → continua pareada (cookie), sem digitar nada.
+- [ ] Sala encerrada → a `/tv` avisa e oferece um código novo; conectar em outra sala funciona e revoga o vínculo antigo daquele aparelho.
+- [ ] Deixar o código expirar (10 min) → a TV gera outro sozinha; o painel recusa o antigo com "expirou".
+- [ ] `?token=` antigo continua abrindo o player (legado), e a `/tv` pareada **não** cai para a sessão de quem estiver logado no mesmo navegador.
+- [ ] Console da `/tv` sem hydration mismatch e sem o hash/token do dispositivo em nenhum log/estado do cliente.
+
+**TV Lite — navegador antigo (Fase D.2, 2026-12-05)**
+
+> **O que é automatizável (já verde):** `tv-user-agent.test.ts` (webOS/Chromium
+> ≤ 110, webOS sem Chrome, navegador moderno) e `tv-lite.test.ts` (escape de
+> HTML/JSON, segundos iniciais, HTML do código/player, ausência de `oklch`/
+> `dvh`/`@layer`/`const`/`let`/arrow/`fetch`, e especificidade do código/
+> overlay/`#kf-start`; smoke visual em 1280×720 e 390×844 sem overflow).
+>
+> **O que só a TV real prova:** o D-pad no botão "Toque para começar", o áudio
+> do iframe do YouTube e o layout em 720p/1080p de verdade.
+
+- [ ] Abrir `http://<ip-do-pc>:3000/tv` no navegador da TV LG (webOS) → deve
+      redirecionar para `/tv/lite` e mostrar o código grande, sem Tailwind.
+- [ ] Se a TV abrir a `/tv` React, conferir no DevTools/`curl -A "<UA da TV>"` se
+      o user-agent realmente é webOS com Chrome < 111; abrir `/tv/lite` manual
+      para testar a página.
+- [ ] "Gerar código" → digitar no painel do host → a `/tv/lite` recarrega sozinha
+      (meta refresh de 3 s) e vira o player com QR, "Tocando agora" e "A seguir".
+- [ ] Tocar "Toque para começar" com o controle → vídeo toca com som; o overlay
+      some; pausar/retomar/pular pelo celular do host reflete na TV.
+- [ ] Deixar a música terminar → a principal avança sozinha (`/api/tv/claim`);
+      a secundária acompanha e **não** mostra "Trancar TV".
+- [ ] "Trancar TV" → o vídeo para e a tela volta ao gate/código; a fila não fica
+      presa (`release_current_item`).
+- [ ] Desconectar a TV no painel ou encerrar a sala → o polling recebe `410` e a
+      `/tv/lite` mostra "TV desconectada"/sala encerrada, sem tela preta.
+- [ ] Recarregar a TV depois de pareada → continua pareada (cookie `HttpOnly`),
+      sem token/hash na URL ou no HTML.
+- [ ] Deixar a TV ligada 10+ min tocando → sem erro de memória/`removeChild` e
+      sem parar o áudio quando a tela do celular apaga (poll de 5 s).
+
 ### 3.11 Fase 8c·A — limites e latência do realtime (medido 2026-10-01)
 
 > **O que este bloco é:** a validação numérica de dois itens que estavam abertos

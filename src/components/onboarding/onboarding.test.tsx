@@ -39,6 +39,14 @@ describe("Onboarding (Tela 1)", () => {
     expect(screen.getByRole("button", { name: "Sou dono" })).toBeInTheDocument();
   });
 
+  it("oferece um atalho direto para a tela da TV", () => {
+    render(<Onboarding />);
+    expect(screen.getByRole("link", { name: "Abrir na TV" })).toHaveAttribute(
+      "href",
+      "/tv"
+    );
+  });
+
   it("mostra o banner de consentimento antes do aceite e não coopera", () => {
     render(<Onboarding />);
     fireEvent.click(screen.getByRole("button", { name: "Quero cantar" }));

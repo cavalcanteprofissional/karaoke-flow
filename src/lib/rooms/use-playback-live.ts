@@ -44,12 +44,16 @@ export function usePlaybackLive(roomCode: string, initial: PlaybackLive): Playba
   const [live, setLive] = useState<PlaybackLive>(initial);
 
   const refresh = useCallback(async () => {
-    const result = await getPlayerStateAction(roomCode);
-    // Falha de leitura mantém o que está na tela. Uma exceção aqui viraria
-    // "card travado para sempre" de novo, só que por outro motivo — e o poll
-    // das próximas rodadas tenta de novo, que é para que serve a camada.
-    if (!result.ok) return;
-    setLive(fromPlayerState(result.state));
+    try {
+      const result = await getPlayerStateAction(roomCode);
+      // Falha de leitura mantém o que está na tela. Uma exceção aqui viraria
+      // "card travado para sempre" de novo, só que por outro motivo — e o poll
+      // das próximas rodadas tenta de novo, que é para que serve a camada.
+      if (!result.ok) return;
+      setLive(fromPlayerState(result.state));
+    } catch {
+      return;
+    }
   }, [roomCode]);
 
   /**

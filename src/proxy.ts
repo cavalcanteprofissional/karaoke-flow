@@ -1,4 +1,5 @@
 import { createServerClient } from "@supabase/ssr";
+import type { User } from "@supabase/supabase-js";
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 
@@ -36,14 +37,20 @@ export async function proxy(request: NextRequest) {
     },
   });
 
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  let user: User | null = null;
+  try {
+    const result = await supabase.auth.getUser();
+    user = result.data.user;
+  } catch {
+    user = null;
+  }
   const isAnonymous = user?.is_anonymous ?? user?.app_metadata?.is_anonymous === true;
 
   const { pathname, search } = request.nextUrl;
 
-  if (!user && matchesPrefix(pathname, PROTECTED_PREFIXES)) {
+  const isRead = request.method === "GET" || request.method === "HEAD";
+
+  if (!user && isRead && matchesPrefix(pathname, PROTECTED_PREFIXES)) {
     const url = request.nextUrl.clone();
     url.pathname = "/login";
     // O `?code=`/`?bar=` do QR precisa sobreviver ao login: quem escaneia pela

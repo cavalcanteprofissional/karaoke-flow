@@ -4,6 +4,7 @@ import { PlayerErrorBoundary } from "@/components/rooms/player-error-boundary";
 import { PlayerKiosk } from "@/components/rooms/player-kiosk";
 import { getPlayerStateAction } from "@/lib/rooms/playback-actions";
 import { parsePlayerToken } from "@/lib/rooms/playback";
+import { getTvDeviceSessionAction } from "@/lib/rooms/tv-pairing-actions";
 import { normalizeRoomCode } from "@/lib/rooms/utils";
 
 /**
@@ -47,8 +48,15 @@ export default async function PlayerPage({ params, searchParams }: PlayerPagePro
   const code = normalizeRoomCode(codigo);
   const token = parsePlayerToken(rawToken);
 
-  // Sem token: tenta a sessão. Quem não tem sessão nenhuma cai no aviso com o
-  // caminho do QR (é o caso da TV aberta sem o link completo).
+  // Sem token, a autorização pode ser o cookie de TV pareada (Fase D.1) ou a
+  // sessão. O papel do dispositivo define a UI: principal controla; secundária
+  // só espelha. O hash nunca chega aqui — a action lê o cookie no servidor.
+  const device = token
+    ? { paired: false, isPrimary: false }
+    : await getTvDeviceSessionAction();
+
+  // Sem token: tenta dispositivo/sessão. Quem não tem nenhum dos dois cai no
+  // aviso com o caminho do QR (é o caso da TV aberta sem o link completo).
   const result = await getPlayerStateAction(code, token);
   if (!result.ok) {
     if (token) {
@@ -72,7 +80,13 @@ export default async function PlayerPage({ params, searchParams }: PlayerPagePro
   // overlay de erro que deixava a TV morta durante a festa.
   return (
     <PlayerErrorBoundary>
-      <PlayerKiosk roomCode={code} token={token} initialState={result.state} />
+      <PlayerKiosk
+        roomCode={code}
+        token={token}
+        deviceAuth={device.paired}
+        devicePrimary={device.isPrimary}
+        initialState={result.state}
+      />
     </PlayerErrorBoundary>
   );
 }

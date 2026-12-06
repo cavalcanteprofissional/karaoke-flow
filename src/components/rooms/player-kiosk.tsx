@@ -79,6 +79,13 @@ export type PlayerKioskProps = {
   roomCode: string;
   /** `null` = player por sessão (participante aprovado / host). A TV traz o token. */
   token: string | null;
+  /**
+   * A página resolveu um dispositivo pareado (cookie `karaoke_tv`). A TV por
+   * dispositivo tem áudio/gate locais mesmo quando é secundária; quem avança é
+   * só a `devicePrimary` (ou o token legado).
+   */
+  deviceAuth?: boolean;
+  devicePrimary?: boolean;
   initialState: PlayerState;
   onInvalid?: (error: string) => void;
 };
@@ -86,6 +93,8 @@ export type PlayerKioskProps = {
 export function PlayerKiosk({
   roomCode,
   token,
+  deviceAuth = false,
+  devicePrimary = false,
   initialState,
   onInvalid,
 }: PlayerKioskProps) {
@@ -100,29 +109,32 @@ export function PlayerKiosk({
    */
   const armed = usePlayerArmed(roomCode);
   /**
-   * A TV é a tela que tem o `token` (`/player/<código>?token=…`); o convidado
-   * que abre `/player/<código>` pela sessão entra no MESMO componente com
-   * `token = null`. A diferença não é de permissão — as duas podem ver a fila e
-   * o que está tocando — e sim de QUEM MANDA: só a TV puxa a próxima faixa.
+   * Duas perguntas separadas — e é isso que permite a TV secundária:
    *
-   * Daí saem as três diferenças do modo visualizador: sem gate de toque (não há
-   * áudio a destravar no celular), `canAdvance` falso nas duas perguntas puras
-   * acima, e o "Trancar TV" escondido. `claimNext` também recusa na entrada, mas
-   * isso é defense in depth: a regra de verdade é a da migration, que exige o
-   * token.
+   *   - `isScreen` = esta tela é uma TV (token legado OU dispositivo pareado).
+   *     Tem áudio local, gate de toque e o stage montado, mesmo sendo mirro.
+   *   - `canAdvance` = esta tela MANDA na sala (token legado OU principal).
+   *     Só ela puxa a próxima faixa e pode "Trancar TV"; a secundária apenas
+   *     segue o que a principal colocou no ar.
+   *
+   * Antes as duas coisas eram o mesmo `token !== null`; separá-las evita que a
+   * secundária fique muda (áudio é dela) e que duas TVs avancem/tranquem juntas
+   * (`release_current_item` devolveria a música com a outra ainda tocando).
    */
-  const isTv = token !== null;
-  /** Sem token não há áudio local: nasce mudo e não há botão de destravar. */
-  const viewerSilent = !isTv;
+  const isTokenTv = token !== null;
+  const isScreen = isTokenTv || deviceAuth;
+  const canAdvance = isTokenTv || (deviceAuth && devicePrimary);
+  /** Sem tela não há áudio local: nasce mudo e não há botão de destravar. */
+  const viewerSilent = !isScreen;
   /**
-   * Quem só assiste não depende do "armado" da TV: o `localStorage` é por
-   * origem, e o celular do convidado nunca foi armado — sem esta conta, ele cairia
-   * na tela de "Escaneie para adicionar" enquanto a TV toca, que é o oposto de
-   * ver a festa. Para o visualizador, o player existe sempre que há faixa, e
-   * silencioso (o áudio é da TV): o `muteOnLoadRef` nasce verdadeiro, e o
-   * "Trancar TV" nem aparece.
+   * Quem só assiste no celular não depende do "armado" da TV: o `localStorage` é
+   * por origem, e o celular do convidado nunca foi armado — sem esta conta, ele
+   * cairia na tela de "Escaneie para adicionar" enquanto a TV toca, que é o
+   * oposto de ver a festa. Para o visualizador, o player existe sempre que há
+   * faixa, e silencioso (o áudio é da TV): o `muteOnLoadRef` nasce verdadeiro, e
+   * o "Trancar TV" nem aparece.
    */
-  const effectiveArmed = isTv ? armed : true;
+  const effectiveArmed = isScreen ? armed : true;
   /**
    * O player recebeu `play` e a faixa NÃO começou (erro 150 / gesto recusado):
    * é a fase "tentar de novo" do gate, que aparece mesmo com a TV armada e mesmo
@@ -168,21 +180,25 @@ export function PlayerKiosk({
   }, []);
 
   const refresh = useCallback(async () => {
-    const result = await getPlayerStateAction(roomCode, token);
-    if (!result.ok) {
-      onInvalid?.(result.error);
+    try {
+      const result = await getPlayerStateAction(roomCode, token);
+      if (!result.ok) {
+        onInvalid?.(result.error);
+        return;
+      }
+      setState(result.state);
+      stateRef.current = result.state;
+    } catch {
       return;
     }
-    setState(result.state);
-    stateRef.current = result.state;
   }, [roomCode, token, onInvalid]);
 
   const claimNext = useCallback(
     async (finishedItemId?: string | null) => {
-      // Quem só assiste não avança a fila: a TV é quem tem o token e quem
-      // termina a faixa no banco. As regras puras já respondem `false`, mas a
-      // guarda aqui fecha o caminho mesmo se um `claim` entrar por outro effect.
-      if (!isTv) return;
+      // Quem só assiste não avança a fila: quem manda é o token legado ou a TV
+      // principal. As regras puras já respondem `false`, mas a guarda aqui fecha
+      // o caminho mesmo se um `claim` entrar por outro effect.
+      if (!canAdvance) return;
       if (claimingRef.current) return;
       claimingRef.current = true;
       try {
@@ -206,11 +222,13 @@ export function PlayerKiosk({
         void announcePlaybackChange(roomCode);
         void announceQueueChange(roomCode);
         await refresh();
+      } catch {
+        return;
       } finally {
         claimingRef.current = false;
       }
     },
-    [roomCode, token, isTv, refresh, onInvalid]
+    [roomCode, token, canAdvance, refresh, onInvalid]
   );
 
   // Poll: mantém a TV coerente mesmo sem realtime (reconexão, troca de rede).
@@ -288,39 +306,44 @@ export function PlayerKiosk({
         currentItemId: state.current?.id ?? null,
         queueLength: state.queue.length,
         armed,
-        canAdvance: isTv,
+        canAdvance,
       })
     ) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- o setState vem do RPC assíncrono, não do corpo do efeito
       void claimNext();
     }
-  }, [state, armed, isTv, claimNext]);
+  }, [state, armed, canAdvance, claimNext]);
 
   const handleEnded = useCallback(
     (videoId: string) => {
       void (async () => {
-        const snapshot = stateRef.current;
-        const advance = shouldAutoAdvance({
-          playbackStatus: snapshot.room.playback_status,
-          currentVideoId: snapshot.current?.youtube_video_id ?? null,
-          endedVideoId: videoId,
-          queueLength: snapshot.queue.length,
-          // `armed` direto (e não de um ref): o `onEnded` chega do player, mas o
-          // `YouTubeStage` guarda os callbacks num ref, então a identidade deste
-          // callback não provoca remontagem nem re-run de efeito.
-          armed,
-          canAdvance: isTv,
-        });
-        if (advance) {
-          // O id viaja junto: o banco só terminaliza se ainda for o item atual
-          // (claim repetido é no-op). Vem do snapshot, não do render: o
-          // callback é estável e o `current` do render estaria velho.
-          await claimNext(snapshot.current?.id ?? null);
-        } else {
-          await refresh();
+        try {
+          const snapshot = stateRef.current;
+          const advance = shouldAutoAdvance({
+            playbackStatus: snapshot.room.playback_status,
+            currentVideoId: snapshot.current?.youtube_video_id ?? null,
+            endedVideoId: videoId,
+            queueLength: snapshot.queue.length,
+            // `armed` direto (e não de um ref): o `onEnded` chega do player, mas o
+            // `YouTubeStage` guarda os callbacks num ref, então a identidade deste
+            // callback não provoca remontagem nem re-run de efeito.
+            armed,
+            canAdvance,
+          });
+          if (advance) {
+            // O id viaja junto: o banco só terminaliza se ainda for o item atual
+            // (claim repetido é no-op). Vem do snapshot, não do render: o
+            // callback é estável e o `current` do render estaria velho.
+            await claimNext(snapshot.current?.id ?? null);
+          } else {
+            await refresh();
+          }
+        } catch {
+          return;
         }
       })();
     },
-    [claimNext, refresh, armed, isTv]
+    [claimNext, refresh, armed, canAdvance]
   );
 
   /**
@@ -413,7 +436,7 @@ export function PlayerKiosk({
     muteOnLoadRef.current = false;
     loadedRef.current = null;
     setPlayerArmed(roomCode, false);
-    if (isTv && stateRef.current.current) {
+    if (canAdvance && stateRef.current.current) {
       void releaseCurrentItemAction(roomCode, token)
         .catch(() => null)
         .then((result) => {
@@ -429,12 +452,12 @@ export function PlayerKiosk({
         })
         .finally(() => void refresh());
     }
-  }, [roomCode, isTv, token, refresh]);
+  }, [roomCode, canAdvance, token, refresh]);
 
   const panel = playerPanel(state);
   const headline = playerHeadline(state);
   const gateDue =
-    isTv &&
+    isScreen &&
     shouldShowPlayerGate({
       armed,
       currentItemId: current?.id ?? null,
@@ -534,7 +557,7 @@ export function PlayerKiosk({
           )}
 
           <div className="ml-auto flex items-center gap-3">
-            {needsUnmute && isTv && (
+            {needsUnmute && isScreen && (
               <Button
                 size="lg"
                 variant="secondary"
@@ -545,7 +568,7 @@ export function PlayerKiosk({
                 Ativar o som
               </Button>
             )}
-            {showPlayer && isTv && (
+            {showPlayer && canAdvance && (
               <Button
                 size="lg"
                 variant="ghost"

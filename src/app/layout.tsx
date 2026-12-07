@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
+import type { ReactNode } from "react";
 
 import { AuthSessionProvider } from "@/components/auth/auth-session-provider";
 import { ThemeProvider } from "@/components/shared/theme-provider";
@@ -27,7 +28,7 @@ export const metadata: Metadata = {
     "Karaokê ao vivo para bares e restaurantes: o público adiciona músicas na fila pelo celular e a playlist roda em tempo real na tela da casa.",
 };
 
-export default function RootLayout({ children }: LayoutProps<"/">) {
+export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html
       lang="pt-BR"

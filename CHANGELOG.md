@@ -8,6 +8,16 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e o 
 
 ## [Unreleased]
 
+### Correções — CI/typecheck do root layout (2026-12-07)
+
+- **`RootLayout` tipado sem depender de `.next`:** `src/app/layout.tsx` trocou
+  `LayoutProps<"/">` (tipo global gerado por `next typegen` em `.next/dev/types`,
+  não versionado) por `({ children }: { children: ReactNode })`, alinhado ao
+  padrão já usado em `src/app/(app)/layout.tsx`. Isso corrige o `tsc --noEmit`
+  no CI (job roda `typecheck` antes de `build`, em checkout limpo sem `.next`).
+- **Docs:** `TODO.md` alinhado ao estado real do git (D.1/D.2 já commitados em
+  `4fe9e6f`; pendência restante é validação manual em TV real).
+
 ### Documentação — README profissional e docs sincronizados (2026-12-06)
 
 - **README reescrito** para uma apresentação mais amigável e profissional:

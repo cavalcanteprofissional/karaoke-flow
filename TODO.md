@@ -68,8 +68,8 @@ Plano de implementação faseado para reconstrução do projeto a partir da `kar
       **Coexistir** com `?token=` (legado). ADR-004 substitui a emenda ao
       [`ADR-002`](./docs/decisions/ADR-002-player-isolated-by-token-and-kiosk-only.md).
       Ref: dossiê §8.
-- [~] **Fase D.1 — Implementação do pareamento de TV.** **Código entregue em
-      2026-12-01 (sessão interrompida — retomar daqui):** migration
+- [x] **Fase D.1 — Implementação do pareamento de TV (entregue/commitada em
+      2026-12-05, commit `4fe9e6f`).** Migration
       `20261201000001_tv_pairings.sql` (enum/tabela/RLS deny-by-default/RPCs +
       `tv_rename_pairing`), `src/lib/rooms/tv-pairing.ts`,
       `tv-pairing-server.ts`, `tv-pairing-actions.ts`, rota `/tv`,
@@ -84,14 +84,11 @@ Plano de implementação faseado para reconstrução do projeto a partir da `kar
       restaurado + caso 24 no smoke; (b) `expires_at` era `NOT NULL` mas
       `tv_claim_pairing` seta `NULL` ao parear — migration + coluna no prod
       ajustadas (`drop not null`). **Aplicado no prod `kskoipyzqcacccepcqpc`:**
-      migration OK, `npm run seed` OK, smoke 25/25 OK. **Em aberto (decisão):**
+      migration OK, `npm run seed` OK, smoke 25/25 OK.
+      **Em aberto:** (1) validar manualmente o roteiro `TESTING.md` §3.9·quinquies
+      em `/tv` + `/salas/KARAOKEDOZE/player` (TV real/preview); (2) decisão:
       `release_current_item(text,uuid)` (2-arg) ainda aceita sessão por
-      `player_room_id` (pré-00041) — avaliar se alinha com o claim. **Nada
-      commitado; working tree sujo.**
-      _Próxima sessão (retomar):_ (1) subir `npm run dev` e executar o roteiro
-      manual `TESTING.md` §3.9·quinquies em `/tv` + `/salas/KARAOKEDOZE/player`;
-      (2) registrar resultado no CHANGELOG/TODO; (3) commitar e pushar a Fase D.1
-      (não incluir `.env.local`). Ref: spec §9–§10.
+      `player_room_id` (pré-00041) — avaliar se alinha com o claim. Ref: spec §9–§10.
 - [ ] **Fase E — Retenção e aquisição (P1/P2).** App do cantor mínimo (conta `@`,
       favoritas/histórico, posição/tempo, notificação "é sua vez"); multi-operador
       (apresentador + cadastrador); QR da fila/música de espera/tela final;
@@ -119,8 +116,7 @@ Plano de implementação faseado para reconstrução do projeto a partir da `kar
       `next build` verdes. Smoke local com `curl`: `POST /tv/lite` grava o
       cookie `karaoke_tv` e mostra o código; `/api/tv/state` devolve `410
       NOT_PAIRED` antes do pareamento; `/tv` com UA webOS faz `307 → /tv/lite`.
-      **Pendente:** validar em TV real (`TESTING.md`) e commitar/pushar (nada
-      commitado ainda).
+      **Pendente:** validar em TV real (`TESTING.md` §3.9·quinquies e `/tv/lite`).
 
 **Ondas sugeridas (ordem de entrega):**
 

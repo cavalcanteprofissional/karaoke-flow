@@ -8,13 +8,16 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e o 
 
 ## [Unreleased]
 
-### Correções — CI/typecheck do root layout (2026-12-07)
+### Correções — CI/typecheck e cobertura (2026-12-07)
 
 - **`RootLayout` tipado sem depender de `.next`:** `src/app/layout.tsx` trocou
   `LayoutProps<"/">` (tipo global gerado por `next typegen` em `.next/dev/types`,
   não versionado) por `({ children }: { children: ReactNode })`, alinhado ao
   padrão já usado em `src/app/(app)/layout.tsx`. Isso corrige o `tsc --noEmit`
   no CI (job roda `typecheck` antes de `build`, em checkout limpo sem `.next`).
+- **Cobertura:** teste unitário de `src/stores/auth-store.ts` e ajuste do
+  ratchet em `vitest.config.mts` para o baseline real do escopo coberto
+  (`src/lib/rooms/**`, `src/stores/**`), destravando o job `test:coverage` no CI.
 - **Docs:** `TODO.md` alinhado ao estado real do git (D.1/D.2 já commitados em
   `4fe9e6f`; pendência restante é validação manual em TV real).
 

@@ -13,7 +13,10 @@ const h = vi.hoisted(() => {
   const state = {
     user: null as { id: string } | null,
     geo: new Map<string, GeoValue>(),
-    songCache: new Map<string, { results: Row[]; created_at: string }>(),
+    songCache: new Map<
+      string,
+      { results: Row[]; next_page_token?: string | null; created_at: string }
+    >(),
     hostTokens: new Map<string, { refresh_token: string }>(),
     // Papel `dev` da sessão — a trava da Fase 8f. Fica no banco
     // (`dev_accounts`), não numa env, então o mock responde a `is_dev`.
@@ -86,6 +89,7 @@ const h = vi.hoisted(() => {
           const normalized = row.query_normalized as string;
           state.songCache.set(normalized, {
             results: (row.results as Row[]) ?? [],
+            next_page_token: (row.next_page_token as string | null) ?? null,
             created_at: new Date().toISOString(),
           });
         }
@@ -163,6 +167,10 @@ const searchCalls: Array<{
   key: string | null;
   auth: string | null;
   safe: string | null;
+  duration: string | null;
+  order: string | null;
+  pageToken: string | null;
+  maxResults: string | null;
 }> = [];
 
 const server = setupServer(
@@ -176,6 +184,10 @@ const server = setupServer(
       key: url.searchParams.get("key"),
       auth: request.headers.get("authorization"),
       safe: url.searchParams.get("safeSearch"),
+      duration: url.searchParams.get("videoDuration"),
+      order: url.searchParams.get("order"),
+      pageToken: url.searchParams.get("pageToken"),
+      maxResults: url.searchParams.get("maxResults"),
     });
     if (googleMode === "quota") {
       return HttpResponse.json(
@@ -196,6 +208,7 @@ const server = setupServer(
       );
     }
     return HttpResponse.json({
+      nextPageToken: "NEXT-PAGE",
       items: [
         {
           id: { kind: "youtube#video", videoId: "vid-abc-123" },
@@ -342,18 +355,43 @@ describe("GET /api/youtube/search", () => {
         title: "Love Shack — Karaokê",
         thumbnailUrl: "https://img.example/thumb1.jpg",
         channelTitle: "Karaokê Brasil",
+        channelId: null,
+        publishedAt: null,
         durationSeconds: 201,
+        viewCount: null,
       },
       {
         videoId: "vid-def-456",
         title: "Total Eclipse Song",
         thumbnailUrl: null,
         channelTitle: "Chorus",
+        channelId: null,
+        publishedAt: null,
         durationSeconds: 245,
+        viewCount: null,
       },
     ]);
     expect(searchCalls).toHaveLength(1);
     expect(searchCalls[0].key).toBe(ROOM_KEY);
+  });
+
+  it("repassa filtros e página e devolve nextPageToken", async () => {
+    seedRoom();
+    const response = await GET(
+      new NextRequest(
+        "http://localhost/api/youtube/search?room=AB12&q=kate%20bush&duration=long&order=viewCount&karaoke=1&pageToken=P2",
+        { headers: { "x-forwarded-for": "1.2.3.4" } }
+      )
+    );
+
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as { nextPageToken: string | null };
+    expect(body.nextPageToken).toBe("NEXT-PAGE");
+    expect(searchCalls).toHaveLength(1);
+    expect(searchCalls[0].duration).toBe("long");
+    expect(searchCalls[0].order).toBe("viewCount");
+    expect(searchCalls[0].pageToken).toBe("P2");
+    expect(searchCalls[0].maxResults).toBe("25");
   });
 
   it("a chave do bar nunca vaza no payload da resposta", async () => {

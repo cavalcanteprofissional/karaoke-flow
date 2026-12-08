@@ -37,6 +37,56 @@ Plano de implementação faseado para reconstrução do projeto a partir da `kar
 
 ---
 
+## Plano registrado em 2026-12-07 — Fase B: busca e fila com paridade de interação com o YouTube (entregue em 2026-12-08)
+
+> **Origem:** pedido do PO (2026-12-07) para aproximar a busca de vídeos e a
+> manipulação da fila da experiência do próprio YouTube, **principalmente no
+> mobile**. Decisões travadas: sem playlists reais do YouTube (OAuth continua
+> `youtube.readonly`); paridade de **interação** mantendo o design system;
+> orçamento de cota **seguro**.
+
+**Modelo de cota:** `search.list` = 100 unidades/página (~100 buscas/dia no teto
+de 10k); `videos.list` = 1 unidade (duração, views, colar link). Regra: só a 1ª
+página é automática; "carregar mais" é **botão explícito**. Cache de 7 dias e
+rate limit 60/h/usuário continuam.
+
+- [x] **Docs:** plano registrado aqui e no `CHANGELOG.md`.
+- [x] **Fundações:** `parseYouTubeVideoId` (watch/youtu.be/shorts/embed/live/
+      music), ranking karaokê-first (heurística de título/canal, sem filtro rígido
+      de categoria), sugestões locais (custo 0) e `formatViewCount` pt-BR.
+- [x] **Busca API:** filtros (`duration`, `order`, ranking karaokê), `pageToken`
+      e `nextPageToken`; `videos.list` passa a trazer `statistics` (views) no
+      mesmo custo de 1 unidade; cache inclui filtros + página + `safeSearch`.
+- [x] **Colar link:** rota `resolve` valida a URL e usa `videos.list` (1 unidade),
+      checando `status.embeddable`.
+- [x] **UI busca (mobile-first):** combobox acessível com sugestões, chips de
+      filtro, card de "colar link", linhas estilo YouTube (thumb/título/canal/
+      duração/views) e "carregar mais" por botão; **permanece na busca** após
+      adicionar.
+- [x] **UI fila:** thumbnail na linha, menu ⋮ (tocar em seguida, trocar,
+      remover, copiar link) em dropdown no desktop e **bottom sheet no mobile**,
+      **swipe para a esquerda** nas linhas não arrastáveis (remove com desfazer)
+      e **desfazer remoção** (delete adiado ~5s). Nas aprovadas do host seguem o
+      drag handle e as setas.
+- [x] **Verificação:** `typecheck`, `lint`, `format:check`, `npm test`
+      (946 testes, 80 arquivos) e `contrast.test.ts` (23) verdes. Auditoria
+      visual com Playwright em 375/768/1440 (login seed + sala `KARAOKEDOZE`):
+      **0 violações axe, 0 overflow horizontal, 0 erros de console**; bottom
+      sheet ancorado no rodapé e alvos dos botões em 44px. Ajustes da revisão:
+      badge de status saiu da direita e acompanha a linha de meta (título passou
+      de 54px para 177px no mobile), fechar do sheet passou a "Fechar"/44px e
+      chips de filtro subiram para 44px. Migration
+      `20261207000001_song_cache_next_page_token.sql` aplicada no Cloud
+      (`OK (201)`). Evidências em `docs/design/evidencias-visual-2026-12-08/`
+      (gitignored). Alvos <44px zerados: "Configurar TV"/"Ver o player"/"Pedir
+      música" e links "Voltar à sala" passaram para 44px.
+
+**Trade-offs registrados:** endpoint de sugestões do Google é não-oficial →
+sugestões locais; `videoCategoryId=10` rígido exclui karaokês marcados como
+"Entretenimento" → ranking local; paginação custa +100/página → botão explícito.
+
+---
+
 ## Plano registrado em 2026-12-01 — Frente competitiva: Karaokê Brasil (dossiê + paridade + TV por código)
 
 > **Origem:** pedido do PO (2026-12-01) para analisar o concorrente direto

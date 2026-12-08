@@ -3,10 +3,30 @@ export type YouTubeVideo = {
   title: string;
   thumbnailUrl: string | null;
   channelTitle: string | null;
+  channelId?: string | null;
   durationSeconds: number | null;
+  /** Visualizações (`statistics.viewCount`). */
+  viewCount?: number | null;
+  publishedAt?: string | null;
 };
 
 export type YouTubeAuthMode = "key" | "bearer";
+
+/** Filtros que viajam na própria `search.list` (mesma chamada, sem custo extra). */
+export type YouTubeDurationFilter = "any" | "short" | "medium" | "long";
+
+export type YouTubeOrder = "relevance" | "viewCount" | "date" | "rating" | "title";
+
+export type YouTubeSearchFilters = {
+  duration?: YouTubeDurationFilter;
+  order?: YouTubeOrder;
+  /**
+   * Ranking karaokê-first LOCAL. Não vira `videoCategoryId` rígido: karaokês
+   * marcados como "Entretenimento" sumiriam. Reordena por heurística de título e
+   * canal, sem esconder resultados.
+   */
+  karaoke?: boolean;
+};
 
 export type YouTubeSearchParams = {
   query: string;
@@ -21,7 +41,15 @@ export type YouTubeSearchParams = {
    * mas o produto só expõe ligado/desligado.
    */
   safeSearch?: "strict" | "none";
+  /** Página seguinte (`search.list`). Custa +100 unidades por chamada. */
+  pageToken?: string;
+  filters?: YouTubeSearchFilters;
   fetchFn?: typeof fetch;
+};
+
+export type YouTubeSearchPage = {
+  results: YouTubeVideo[];
+  nextPageToken: string | null;
 };
 
 export type YouTubeApiErrorPayload = {

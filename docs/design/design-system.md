@@ -169,6 +169,11 @@ A Fase 4 foi executada em quatro passos, do token ao polimento:
 - **Feedback transitório:** toaster (`sonner`) em `ui/sonner.tsx`; a cor é sinal
   só no **ícone** (`[data-type="success|error|warning|info"]`), via tokens — sem
   `richColors`, para não despejar cor de fundo e manter o contraste.
+- **Ações da fila:** menu ⋮ em `DropdownMenu` a partir de `sm` e **bottom sheet**
+  (`Sheet`, lado `bottom`) no mobile; swipe para a esquerda nas linhas não
+  arrastáveis remove com desfazer. O badge de status acompanha a linha de meta
+  (não rouba largura do título) e o thumbnail fica à esquerda; no mobile,
+  posição/controles avulsos saem de cena para preservar a leitura.
 
 ## 8. Onde mexer por tela (guia de personalização manual)
 

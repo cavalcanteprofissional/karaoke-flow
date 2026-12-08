@@ -1,7 +1,9 @@
 import { YouTubeApiError } from "@/lib/youtube/errors";
+import { dedupeVideos, rankKaraokeFirst } from "@/lib/youtube/ranking";
 import type {
   YouTubeApiErrorPayload,
   YouTubeAuthMode,
+  YouTubeSearchPage,
   YouTubeSearchParams,
   YouTubeVideo,
 } from "@/lib/youtube/types";
@@ -9,7 +11,7 @@ import type {
 const API_BASE = "https://www.googleapis.com/youtube/v3";
 const DURATION_BATCH_SIZE = 50;
 
-type SearchRequestInit = {
+type RequestInitLite = {
   headers?: Record<string, string>;
 };
 
@@ -17,11 +19,7 @@ type SearchRequestInit = {
  * Aplica a credencial na URL/chamada: OAuth (app/host) vai em `Authorization:
  * Bearer`; API key vai como parâmetro `?key=`. Nunca os dois juntos.
  */
-function withAuth(
-  url: URL,
-  apiKey: string,
-  authMode: YouTubeAuthMode
-): SearchRequestInit {
+function withAuth(url: URL, apiKey: string, authMode: YouTubeAuthMode): RequestInitLite {
   if (authMode === "bearer") {
     return { headers: { Authorization: `Bearer ${apiKey}` } };
   }
@@ -32,34 +30,49 @@ function withAuth(
 type SearchSnippet = {
   title?: string;
   channelTitle?: string;
+  channelId?: string;
+  publishedAt?: string;
   thumbnails?: { medium?: { url?: string } };
 };
 
 type SearchResponse = {
+  nextPageToken?: string;
   items?: Array<{ id?: { videoId?: string }; snippet?: SearchSnippet }>;
 };
 
 type VideosResponse = {
   items?: Array<{
     id?: string;
+    snippet?: SearchSnippet;
     contentDetails?: { duration?: string };
+    statistics?: { viewCount?: string };
+    status?: { embeddable?: boolean };
   }>;
 };
 
+type VideoDetails = {
+  durationSeconds: number | null;
+  viewCount: number | null;
+};
+
 /**
- * Busca vídeos de karaokê na YouTube Data API v3 (servidor).
+ * Busca vídeos de karaokê na YouTube Data API v3 (servidor) e devolve uma
+ * **página**: resultados + `nextPageToken`.
+ *
  * `safeSearch` (item 6) é `strict` por padrão e o host pode desligar por sala;
- * `videoEmbeddable=true` garante vídeos reproduzíveis no player. Segunda
- * chamada em lotes para enriquecer com a duração (ISO 8601 -> segundos).
+ * `videoEmbeddable=true` garante vídeos reproduzíveis no player. Duração e
+ * visualizações vêm numa segunda chamada em lotes (`videos.list`, 1 unidade),
+ * então a popularidade não custa uma busca extra. O ranking karaokê-first é
+ * local (`filters.karaoke`) — não vira filtro rígido de categoria.
  * `fetchFn` injetável para testes.
  */
-export async function searchYouTube(
+export async function searchYouTubePage(
   params: YouTubeSearchParams
-): Promise<YouTubeVideo[]> {
+): Promise<YouTubeSearchPage> {
   const { apiKey, fetchFn = fetch } = params;
   const authMode = params.authMode ?? "key";
   const query = params.query.trim();
-  if (!query) return [];
+  if (!query) return { results: [], nextPageToken: null };
 
   const maxResults = Math.min(Math.max(1, params.maxResults ?? 10), 25);
 
@@ -70,6 +83,18 @@ export async function searchYouTube(
   searchUrl.searchParams.set("maxResults", String(maxResults));
   searchUrl.searchParams.set("safeSearch", params.safeSearch ?? "strict");
   searchUrl.searchParams.set("videoEmbeddable", "true");
+
+  const filters = params.filters ?? {};
+  if (filters.duration && filters.duration !== "any") {
+    searchUrl.searchParams.set("videoDuration", filters.duration);
+  }
+  if (filters.order && filters.order !== "relevance") {
+    searchUrl.searchParams.set("order", filters.order);
+  }
+  if (params.pageToken) {
+    searchUrl.searchParams.set("pageToken", params.pageToken);
+  }
+
   const searchInit = withAuth(searchUrl, apiKey, authMode);
 
   const searchBody = (
@@ -77,14 +102,10 @@ export async function searchYouTube(
   ).body;
 
   const items = searchBody?.items ?? [];
-  if (items.length === 0) return [];
+  const nextPageToken = searchBody?.nextPageToken ?? null;
+  if (items.length === 0) return { results: [], nextPageToken };
 
-  const found: Array<{
-    videoId: string;
-    title: string;
-    thumbnailUrl: string | null;
-    channelTitle: string | null;
-  }> = [];
+  const found: YouTubeVideo[] = [];
 
   for (const item of items) {
     const videoId = item.id?.videoId;
@@ -95,36 +116,103 @@ export async function searchYouTube(
       title,
       thumbnailUrl: item.snippet?.thumbnails?.medium?.url ?? null,
       channelTitle: item.snippet?.channelTitle ?? null,
+      channelId: item.snippet?.channelId ?? null,
+      publishedAt: item.snippet?.publishedAt ?? null,
+      durationSeconds: null,
+      viewCount: null,
     });
   }
 
-  if (found.length === 0) return [];
+  if (found.length === 0) return { results: [], nextPageToken };
 
-  const durations = await fetchDurations(
-    found.map((f) => f.videoId),
+  const details = await fetchVideoDetails(
+    found.map((video) => video.videoId),
     apiKey,
     authMode,
     fetchFn
   );
 
-  return found.map((f) => ({
-    ...f,
-    durationSeconds: durations.get(f.videoId) ?? null,
-  }));
+  const enriched = found.map((video) => {
+    const extra = details.get(video.videoId);
+    return {
+      ...video,
+      durationSeconds: extra?.durationSeconds ?? null,
+      viewCount: extra?.viewCount ?? null,
+    };
+  });
+
+  const unique = dedupeVideos(enriched);
+  const results = filters.karaoke ? rankKaraokeFirst(unique) : unique;
+
+  return { results, nextPageToken };
 }
 
-async function fetchDurations(
+/**
+ * Compatibilidade com o contrato antigo (array puro). A rota usa
+ * `searchYouTubePage` para enxergar o `nextPageToken`.
+ */
+export async function searchYouTube(
+  params: YouTubeSearchParams
+): Promise<YouTubeVideo[]> {
+  return (await searchYouTubePage(params)).results;
+}
+
+export type YouTubeResolveResult =
+  | { status: "ok"; video: YouTubeVideo }
+  | { status: "not_found" }
+  | { status: "not_embeddable" };
+
+/**
+ * Resolve um vídeo específico (colar link). `videos.list` custa **1 unidade**,
+ * contra 100 de uma busca — por isso o link colado não passa pela `search.list`.
+ * `status.embeddable` é checado para não enfileirar algo que a TV não toca.
+ */
+export async function resolveYouTubeVideo(params: {
+  videoId: string;
+  apiKey: string;
+  authMode?: YouTubeAuthMode;
+  fetchFn?: typeof fetch;
+}): Promise<YouTubeResolveResult> {
+  const { apiKey, videoId, fetchFn = fetch } = params;
+  const authMode = params.authMode ?? "key";
+
+  const url = new URL(`${API_BASE}/videos`);
+  url.searchParams.set("part", "snippet,contentDetails,statistics,status");
+  url.searchParams.set("id", videoId);
+  const init = withAuth(url, apiKey, authMode);
+
+  const { body } = await requestJson<VideosResponse>(url.toString(), fetchFn, init);
+  const item = body.items?.[0];
+  if (!item?.id || !item.snippet?.title) return { status: "not_found" };
+  if (item.status?.embeddable === false) return { status: "not_embeddable" };
+
+  return {
+    status: "ok",
+    video: {
+      videoId: item.id,
+      title: item.snippet.title,
+      thumbnailUrl: item.snippet.thumbnails?.medium?.url ?? null,
+      channelTitle: item.snippet.channelTitle ?? null,
+      channelId: item.snippet.channelId ?? null,
+      publishedAt: item.snippet.publishedAt ?? null,
+      durationSeconds: parseIso8601Duration(item.contentDetails?.duration),
+      viewCount: parseViewCount(item.statistics?.viewCount),
+    },
+  };
+}
+
+async function fetchVideoDetails(
   videoIds: string[],
   apiKey: string,
   authMode: YouTubeAuthMode,
   fetchFn: typeof fetch
-): Promise<Map<string, number>> {
-  const durations = new Map<string, number>();
+): Promise<Map<string, VideoDetails>> {
+  const details = new Map<string, VideoDetails>();
 
   for (let i = 0; i < videoIds.length; i += DURATION_BATCH_SIZE) {
     const batch = videoIds.slice(i, i + DURATION_BATCH_SIZE);
     const videosUrl = new URL(`${API_BASE}/videos`);
-    videosUrl.searchParams.set("part", "contentDetails");
+    videosUrl.searchParams.set("part", "contentDetails,statistics");
     videosUrl.searchParams.set("id", batch.join(","));
     const init = withAuth(videosUrl, apiKey, authMode);
 
@@ -135,18 +223,26 @@ async function fetchDurations(
     );
     for (const item of body.items ?? []) {
       if (!item.id) continue;
-      const seconds = parseIso8601Duration(item.contentDetails?.duration);
-      if (seconds !== null) durations.set(item.id, seconds);
+      details.set(item.id, {
+        durationSeconds: parseIso8601Duration(item.contentDetails?.duration),
+        viewCount: parseViewCount(item.statistics?.viewCount),
+      });
     }
   }
 
-  return durations;
+  return details;
+}
+
+function parseViewCount(value: string | undefined): number | null {
+  if (!value) return null;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
 }
 
 async function requestJson<T>(
   url: string,
   fetchFn: typeof fetch,
-  init: SearchRequestInit = {}
+  init: RequestInitLite = {}
 ): Promise<{ status: number; body: T }> {
   let response: Response;
   try {

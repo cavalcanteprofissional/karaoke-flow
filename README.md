@@ -64,8 +64,11 @@ O **Karaokê Watch Party** digitaliza a noite de karaokê em bares e restaurante
 
 - Entrada por QR do bar/mesa, código ou link, sem instalar nada.
 - Acesso anônimo para pedir música; login real só é exigido para criar bar.
-- Busca no YouTube com cache, rate limit e credencial por bar.
+- Busca no YouTube com ranking karaokê-first, paginação explícita, colar link,
+  cache, rate limit e credencial por bar.
 - Fila em tempo real com aprovação, reordenação e modo **no-stop** por rodadas.
+- Fila com thumbnail, ações rápidas (menu no desktop, bottom sheet e swipe no
+  mobile) e desfazer remoção.
 - Limite de músicas ativas por participante, com o host isento.
 - Pré-aprovação de 24h para quem já foi aprovado e está autenticado.
 - Pulseira de uso único com QR, validade e preço congelado no resgate.
@@ -217,7 +220,7 @@ Migrations e smokes SQL são aplicados manualmente com `node scripts/apply-sql.m
 
 ## Testes
 
-A suíte atual tem **893 testes em 74 arquivos**, cobrindo domínio, Server Actions, componentes, rotas e helpers da TV.
+A suíte atual tem **946 testes em 80 arquivos**, cobrindo domínio, Server Actions, componentes, rotas e helpers da TV.
 
 ```bash
 npm run lint
@@ -240,9 +243,9 @@ Estratégia, checklist por fase e roteiro manual da TV estão em [`TESTING.md`](
 | --- | --- |
 | Núcleo do MVP — auth, bares, mesas, fila, playback | Entregue |
 | TV por código (`/tv`) + TV Lite (`/tv/lite`) | Implementado; falta validar em TV real |
-| Qualidade — CI, testes e smokes SQL | Verde (893 testes) |
+| Qualidade — CI, testes e smokes SQL | Verde (946 testes) |
 | Versão | `0.1.0` em desenvolvimento, sem tag de release |
-| Próximas frentes | Busca karaokê-first, relatório/monetização do dono, app do cantor e não-funcionais |
+| Próximas frentes | Relatório/monetização do dono, app do cantor e não-funcionais |
 
 O plano detalhado e as decisões em aberto estão em [`TODO.md`](./TODO.md). O roadmap de experiência está em [`docs/produto/roadmap-experiencia.md`](./docs/produto/roadmap-experiencia.md).
 

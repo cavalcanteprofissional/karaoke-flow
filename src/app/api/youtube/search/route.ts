@@ -1,152 +1,70 @@
 import { cookies } from "next/headers";
 import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
-import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { readUserGeoFromCookies } from "@/lib/bars/presence";
 import { isDevAccount } from "@/lib/dev";
 import { createAdmin } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
-import { isCacheFresh } from "@/lib/youtube/cache";
-import type { SongCacheStore } from "@/lib/youtube/cache";
-import {
-  defaultAppTokenProvider,
-  resolveDevApiKeyFromEnv,
-  resolveYouTubeApiKey,
-} from "@/lib/youtube/credentials";
-import { getHostAccessToken } from "@/lib/youtube/host-oauth";
 import {
   MemoryRateLimiter,
   SEARCH_RATE_LIMIT_MAX,
   SEARCH_RATE_LIMIT_WINDOW_MS,
 } from "@/lib/youtube/rate-limit";
-import { searchYouTube } from "@/lib/youtube/search";
-import type { YouTubeAuthMode } from "@/lib/youtube/types";
+import { searchYouTubePage } from "@/lib/youtube/search";
+import {
+  adminSongCache,
+  getRoomContext,
+  resolveRoomCredential,
+} from "@/lib/youtube/server-context";
 import {
   searchYouTubeForRoom,
-  type CredentialPolicy,
   type MembershipStatus,
-  type RoomSearchContext,
   type SearchOutcome,
 } from "@/lib/youtube/service";
-import type { YouTubeVideo } from "@/lib/youtube/types";
+import type {
+  YouTubeAuthMode,
+  YouTubeDurationFilter,
+  YouTubeOrder,
+  YouTubeSearchFilters,
+} from "@/lib/youtube/types";
 
 const limiter = new MemoryRateLimiter(SEARCH_RATE_LIMIT_WINDOW_MS, SEARCH_RATE_LIMIT_MAX);
 
-async function getRoomContext(
-  supabase: SupabaseClient,
-  admin: SupabaseClient,
-  code: string
-): Promise<RoomSearchContext | null> {
-  // Duas leituras, de propósito, e a ordem importa.
-  //
-  // 1) com o client do USUÁRIO, para a RLS decidir: se a pessoa não for membro
-  //    da sala, `rooms_public` devolve nada e a rota segue negando como antes.
-  //    A autorização fica no banco, não num `if` do TypeScript.
-  const { data: room } = await supabase
-    .from("rooms_public")
-    .select("id, host_id, bar_id, youtube_safe_search")
-    .eq("code", code)
-    .maybeSingle();
-  if (!room) return null;
+const DURATION_VALUES = new Set<YouTubeDurationFilter>([
+  "any",
+  "short",
+  "medium",
+  "long",
+]);
+const ORDER_VALUES = new Set<YouTubeOrder>([
+  "relevance",
+  "viewCount",
+  "date",
+  "rating",
+  "title",
+]);
 
-  // 2) a chave de API só no SERVIDOR, com o client de service role. Ela deixou
-  //    de ser legível pelo papel `authenticated` na migration `20260930038`
-  //    (F1 da auditoria de RLS: qualquer participante aprovado extraía a chave do
-  //    dono da sala). Uma RPC "só para membros" não resolveria — o participante
-  //    chamaria a RPC pelo PostgREST e leria a chave do mesmo jeito. Aqui a chave
-  //    é lida depois da autorização e nunca volta para o browser; é o mesmo
-  //    padrão que `getRoomEntryState` já usa em `src/lib/bars/actions.ts`.
-  const { data: secretRow } = await admin
-    .from("rooms")
-    .select("youtube_api_key")
-    .eq("id", room.id)
-    .maybeSingle();
+/**
+ * Lê os filtros da URL com allowlist: o valor cru nunca vai para o Google (a
+ * API recusaria) e um parâmetro novo não muda a chave do cache sem querer.
+ */
+function parseFilters(params: URLSearchParams): YouTubeSearchFilters {
+  const filters: YouTubeSearchFilters = {};
 
-  let bar: RoomSearchContext["bar"] = {
-    latitude: null,
-    longitude: null,
-    raioPermitidoMetros: null,
-  };
-  // A política e o pool são decisão do dono do BAR, não da sala: uma bar tem
-  // várias salas e a escolha vale para todas. Lida com service role porque
-  // `youtube_credential_pools` é uma tabela de segredo (RLS ligado e sem
-  // policy, migration `20261005000043`) — via Data API ela é invisível.
-  let policy: CredentialPolicy = "own_only";
-  let poolKey: string | null = null;
-  if (room.bar_id) {
-    // A política é escolha pública do dono do bar (uma coluna de `bars`), então
-    // vem pelo client do usuário. `youtube_pool_id` também — o RLS de `bars`
-    // segue igual; o que é segredo é a chave dentro do pool, e essa vem no
-    // bloco seguinte, por service role.
-    const { data: barRow } = await supabase
-      .from("bars")
-      .select(
-        "latitude, longitude, raio_permitido_metros, youtube_credential_policy, youtube_pool_id"
-      )
-      .eq("id", room.bar_id)
-      .maybeSingle();
-    if (barRow) {
-      bar = {
-        latitude: barRow.latitude ?? null,
-        longitude: barRow.longitude ?? null,
-        raioPermitidoMetros: barRow.raio_permitido_metros ?? null,
-      };
-      policy = (barRow.youtube_credential_policy as CredentialPolicy) ?? "own_only";
-    }
-
-    // Só entra aqui se a política for `platform_pool`. `own_only` (padrão) não
-    // toca a tabela de pool — não é estética: é o requisito de que a chave da
-    // plataforma nunca seja lida para um bar que não pediu, e a tabela é
-    // inacessível pelo papel `authenticated` justamente por isso (RLS ligado,
-    // sem policy, migration `20261005000043`).
-    if (policy === "platform_pool" && barRow?.youtube_pool_id) {
-      const { data: pool } = await admin
-        .from("youtube_credential_pools")
-        .select("api_key, active")
-        .eq("id", barRow.youtube_pool_id)
-        .maybeSingle();
-      // Pool inativo NÃO vira erro aqui: a cadeia segue até
-      // `resolveYouTubeApiKey` devolver null e o participante receber
-      // "CREDENTIAL_NOT_CONFIGURED" com o texto certo para a política. Um throw
-      // aqui transformaria "o bar pediu pool e não há" em 503 de servidor —
-      // o mesmo defeito que a Fase 8f conserta.
-      if (pool?.active) poolKey = pool.api_key;
-    }
+  const duration = params.get("duration");
+  if (duration && DURATION_VALUES.has(duration as YouTubeDurationFilter)) {
+    filters.duration = duration as YouTubeDurationFilter;
   }
 
-  return {
-    roomId: room.id,
-    hostId: room.host_id,
-    youtubeApiKey: secretRow?.youtube_api_key ?? null,
-    bar,
-    policy,
-    poolKey,
-    // `null`/ausente = filtro ligado (padrão `strict`).
-    safeSearch: room.youtube_safe_search === false ? "none" : "strict",
-  };
-}
+  const order = params.get("order");
+  if (order && ORDER_VALUES.has(order as YouTubeOrder)) {
+    filters.order = order as YouTubeOrder;
+  }
 
-function adminSongCache(admin: SupabaseClient): SongCacheStore {
-  return {
-    async get(queryNormalized) {
-      const { data } = await admin
-        .from("song_cache")
-        .select("results, created_at")
-        .eq("query_normalized", queryNormalized)
-        .maybeSingle();
-      if (!data || !isCacheFresh(data.created_at)) return null;
-      return (data.results ?? []) as unknown as YouTubeVideo[];
-    },
-    async put(queryNormalized, results) {
-      await admin
-        .from("song_cache")
-        .upsert(
-          { query_normalized: queryNormalized, results },
-          { onConflict: "query_normalized" }
-        );
-    },
-  };
+  if (params.get("karaoke") === "1") filters.karaoke = true;
+
+  return filters;
 }
 
 function renderOutcome(outcome: SearchOutcome): NextResponse {
@@ -186,6 +104,8 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
 
   const roomCode = request.nextUrl.searchParams.get("room")?.trim() ?? "";
   const rawQuery = request.nextUrl.searchParams.get("q") ?? "";
+  const pageToken = request.nextUrl.searchParams.get("pageToken")?.trim() || null;
+  const filters = parseFilters(request.nextUrl.searchParams);
   const cookieStore = await cookies();
   const userCoords = readUserGeoFromCookies(cookieStore);
   const clientIp =
@@ -215,6 +135,8 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
       userId: user.id,
       clientIp,
       userCoords,
+      pageToken,
+      filters,
       getRoom: async () => room,
       getMembership: async (roomId, userId) => {
         if (room?.hostId === userId) return "host" satisfies MembershipStatus;
@@ -229,43 +151,24 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
       consumeRateLimit: (key) => limiter.consume(key),
       cache: adminSongCache(admin),
       resolveCredential: async () => {
-        const hostToken = room
-          ? await getHostAccessToken({
-              hostId: room.hostId,
-              store: {
-                getRefreshToken: async (hostId) => {
-                  const { data } = await admin
-                    .from("youtube_oauth_tokens")
-                    .select("refresh_token")
-                    .eq("host_id", hostId)
-                    .maybeSingle();
-                  return data?.refresh_token ?? null;
-                },
-              },
-            })
-          : null;
-        // `isDev` é o portão dos dois últimos degraus (OAuth do app e
-        // `YOUTUBE_API_KEY`) — ver a doc de `resolveYouTubeApiKey`. Passar
-        // `undefined` aqui, por engano, faria o dono do produto perder a busca
-        // dele; passar `true` faria o bar de qualquer outro gastar a cota dele.
-        return resolveYouTubeApiKey({
-          roomKey: room?.youtubeApiKey ?? null,
-          hostToken,
-          platformKey: room?.poolKey ?? null,
-          isDev,
-          appToken: defaultAppTokenProvider(),
-          devApiKey: resolveDevApiKeyFromEnv(),
-        });
+        // Cadeia: chave do bar → OAuth do host → pool → OAuth do app → dev
+        // (`isDev` é o portão dos dois últimos). A leitura mora em
+        // `server-context` para a rota de colar link usar a MESMA política.
+        return resolveRoomCredential({ admin, room, isDev });
       },
-      runSearch: async ({ query, credential, safeSearch }) => {
+      runSearch: async ({ query, credential, safeSearch, pageToken, filters }) => {
         const authMode: YouTubeAuthMode =
           credential.source === "app" || credential.source === "host" ? "bearer" : "key";
-        return searchYouTube({
+        return searchYouTubePage({
           query,
           apiKey: credential.key,
           authMode,
-          maxResults: 10,
+          // 25 é o teto por chamada: a mesma página de 100 unidades rende mais
+          // resultados, o que reduz a necessidade de "carregar mais".
+          maxResults: 25,
           safeSearch,
+          pageToken: pageToken ?? undefined,
+          filters,
         });
       },
     });

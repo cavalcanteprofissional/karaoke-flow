@@ -8,6 +8,53 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e o 
 
 ## [Unreleased]
 
+### Correções — Revisão visual mobile da fila e da busca (2026-12-08)
+
+- **Título espremido no mobile:** o badge de status ("tocando agora", 115px)
+  disputava a linha com título, thumbnail e menu, deixando o título com 54px em
+  375px. O badge passou a acompanhar a linha de meta, liberando o título para
+  177px; o visual de desktop também ganhou largura.
+- **Swipe bloqueava o menu:** o fundo absoluto de "Remover" interceptava pointer
+  events sobre o gatilho do menu ⋮ no mobile. A linha interna recebeu
+  `relative z-10` e o fundo, `pointer-events-none`.
+- **Bottom sheet:** botão de fechar passou de "Close" para "Fechar", alvo de
+  36px para 44px e o título ganhou padding para não colidir.
+- **Chips de filtro da busca:** altura de 32px para 44px, alinhados ao alvo
+  mínimo de toque do design system.
+- **Alvos de toque restantes:** "Configurar TV", "Ver o player" e "Pedir música"
+  do cabeçalho passaram de 36px para 44px; os links "Voltar à sala" também
+  ganharam 44px (`min-h-11`), zerando os alvos <44px na auditoria.
+- **Ação duplicada removida:** "Mover para o topo" tinha o mesmo efeito de
+  "Tocar em seguida" (`moveToFront`) no dropdown e no sheet.
+- **Evidência:** auditoria Playwright em 375/768/1440 com **0 violações axe,
+  0 alvos <44px, 0 overflow horizontal e 0 erros de console**; migration
+  `20261207000001_song_cache_next_page_token.sql` aplicada no Cloud.
+- **Gates finais:** 946 testes em 80 arquivos; `lint`, `typecheck`,
+  `format:check` e `next build` verdes.
+
+### Adicionado — Busca e fila com paridade de interação com o YouTube (2026-12-07)
+
+- **Busca karaokê-first + tolerante:** ranking local (título/canal com "karaoke",
+  "instrumental", "playback", "com letra") sem esconder versões não-karaokê, e
+  filtros de duração/ordem aplicados na própria `search.list` (mesma chamada).
+- **Paginação e colar link:** `search.list` devolve `nextPageToken` com "carregar
+  mais" explícito (cota controlada); colar uma URL do YouTube resolve o vídeo via
+  `videos.list` (1 unidade) e adiciona direto à fila.
+- **Autocomplete local:** sugestões derivadas do texto + corpus curado de
+  karaokê, sem endpoint externo e sem gastar cota.
+- **UI de busca (mobile-first):** combobox acessível com sugestões, chips de
+  filtro, linhas estilo YouTube (thumb/título/canal/duração/views) e permanência
+  na busca após adicionar (permite vários pedidos seguidos).
+- **UI da fila:** thumbnail na linha, menu ⋮ (tocar em seguida / trocar / copiar
+  link / remover) em dropdown no desktop e **bottom sheet** no mobile, **swipe
+  para a esquerda** nas linhas não arrastáveis (remove com desfazer) e
+  **desfazer remoção** com delete adiado em 5s. Reordenar continua host-only
+  (`reorder_queue`).
+- **Cota:** só a 1ª página é automática; `safeSearch`, filtros e página compõem a
+  chave do cache compartilhado. OAuth continua `youtube.readonly` (sem playlists
+  reais do YouTube nesta fase).
+- **Docs:** plano da Fase B detalhado em `TODO.md`.
+
 ### Correções — CI/typecheck e cobertura (2026-12-07)
 
 - **`RootLayout` tipado sem depender de `.next`:** `src/app/layout.tsx` trocou

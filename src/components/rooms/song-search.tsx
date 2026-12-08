@@ -2,9 +2,11 @@
 
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import {
   ArrowLeft,
+  Check,
+  ChevronDown,
+  Link2,
   LoaderCircle,
   MapPin,
   Music2,
@@ -12,6 +14,7 @@ import {
   Repeat2,
   Search,
   Settings2,
+  SlidersHorizontal,
   X,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -19,19 +22,35 @@ import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { SongConfirmDialog } from "@/components/rooms/song-confirm-dialog";
 import { captureGeolocation, writeGeoCookie } from "@/lib/consent/geo";
 import { addSongToQueueAction, replaceQueueSongAction } from "@/lib/rooms/queue-actions";
 import { ownQueueFullMessage } from "@/lib/rooms/queue";
 import { announceQueueChange } from "@/lib/rooms/room-channel";
 import { useOwnActiveSong } from "@/lib/rooms/use-own-active-song";
-import type { YouTubeVideo } from "@/lib/youtube/types";
-import { formatDurationSeconds } from "@/lib/youtube/format";
+import { formatDurationSeconds, formatViewCount } from "@/lib/youtube/format";
+import type {
+  YouTubeDurationFilter,
+  YouTubeOrder,
+  YouTubeVideo,
+} from "@/lib/youtube/types";
+import { looksLikeYouTubeInput } from "@/lib/youtube/url";
 
 type SearchState =
   | { kind: "idle" }
   | { kind: "loading" }
-  | { kind: "results"; results: YouTubeVideo[] }
+  | {
+      kind: "results";
+      results: YouTubeVideo[];
+      nextPageToken: string | null;
+      loadingMore?: boolean;
+    }
   | {
       kind: "error";
       message: string;
@@ -45,6 +64,27 @@ type SearchState =
       /** Esta falha é de configuração do bar, não da rede nem do Google. */
       ownerAction?: boolean;
     };
+
+type LinkState =
+  | { kind: "loading" }
+  | { kind: "ready"; video: YouTubeVideo }
+  | { kind: "error"; message: string; code?: string }
+  | null;
+
+const DURATION_OPTIONS: Array<{ value: YouTubeDurationFilter; label: string }> = [
+  { value: "any", label: "Qualquer duração" },
+  { value: "short", label: "Curtas (até 4 min)" },
+  { value: "medium", label: "Médias (4–20 min)" },
+  { value: "long", label: "Longas (20 min+)" },
+];
+
+const ORDER_OPTIONS: Array<{ value: YouTubeOrder; label: string }> = [
+  { value: "relevance", label: "Mais relevantes" },
+  { value: "viewCount", label: "Mais vistas" },
+  { value: "date", label: "Mais recentes" },
+  { value: "rating", label: "Melhor avaliadas" },
+  { value: "title", label: "Ordem alfabética" },
+];
 
 type SongSearchProps = {
   roomCode: string;
@@ -102,6 +142,7 @@ type SongSearchProps = {
 };
 
 const DEBOUNCE_MS = 500;
+const SUGGEST_DEBOUNCE_MS = 180;
 
 /**
  * Códigos que a busca devolve quando o problema é CONFIGURAÇÃO DO BAR, e não a
@@ -200,14 +241,24 @@ export function SongSearch({
    * — é a fila do participante que a regra limita, não o texto da busca.
    */
   const ownSongPlaying = !isReplace && ownSong.playing;
-  const router = useRouter();
   const [query, setQuery] = useState("");
   const [state, setState] = useState<SearchState>({ kind: "idle" });
+  const [link, setLink] = useState<LinkState>(null);
+  // O padrão do produto é karaokê: o ranking local põe karaokê no topo sem
+  // esconder o resto. O chip desliga quando a pessoa quer o clipe original.
+  const [duration, setDuration] = useState<YouTubeDurationFilter>("any");
+  const [order, setOrder] = useState<YouTubeOrder>("relevance");
+  const [karaoke, setKaraoke] = useState(true);
+  const [suggestions, setSuggestions] = useState<string[]>([]);
+  const [suggestOpen, setSuggestOpen] = useState(false);
+  const [suggestIndex, setSuggestIndex] = useState(-1);
   const [added, setAdded] = useState<Set<string>>(new Set());
   const [adding, setAdding] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<YouTubeVideo | null>(null);
   const [granting, setGranting] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
+  const suggestAbortRef = useRef<AbortController | null>(null);
+  const loadMoreRef = useRef<AbortController | null>(null);
 
   const canSearch = presenceOk;
 
@@ -217,17 +268,60 @@ export function SongSearch({
     const controller = new AbortController();
     abortRef.current?.abort();
     abortRef.current = controller;
+    loadMoreRef.current?.abort();
+    loadMoreRef.current = null;
+
     if (!trimmed) return;
 
     const timer = setTimeout(async () => {
+      // Link colado não passa pela `search.list`: `videos.list` custa 1
+      // unidade em vez de 100 e já diz se o vídeo é embutível.
+      if (looksLikeYouTubeInput(trimmed)) {
+        setState({ kind: "idle" });
+        setLink({ kind: "loading" });
+        try {
+          const response = await fetch(
+            `/api/youtube/resolve?room=${encodeURIComponent(roomCode)}&url=${encodeURIComponent(trimmed)}`,
+            { signal: controller.signal, headers: { Accept: "application/json" } }
+          );
+          const body = (await readJson(response)) as {
+            video?: YouTubeVideo;
+            error?: string;
+            code?: string;
+          };
+          if (controller.signal.aborted) return;
+          if (!response.ok || !body.video) {
+            setLink({
+              kind: "error",
+              message: body.error ?? "Não foi possível carregar este link.",
+              code: body.code,
+            });
+          } else {
+            setLink({ kind: "ready", video: body.video });
+          }
+        } catch {
+          if (!controller.signal.aborted) {
+            setLink({ kind: "error", message: "Falha de rede ao carregar o link." });
+          }
+        }
+        return;
+      }
+
+      setLink(null);
       setState({ kind: "loading" });
+      const params = new URLSearchParams({ room: roomCode, q: trimmed });
+      if (duration !== "any") params.set("duration", duration);
+      if (order !== "relevance") params.set("order", order);
+      if (karaoke) params.set("karaoke", "1");
+
       try {
-        const response = await fetch(
-          `/api/youtube/search?room=${encodeURIComponent(roomCode)}&q=${encodeURIComponent(trimmed)}`,
-          { signal: controller.signal, headers: { Accept: "application/json" } }
-        );
+        const response = await fetch(`/api/youtube/search?${params.toString()}`, {
+          signal: controller.signal,
+          headers: { Accept: "application/json" },
+        });
         const body = (await readJson(response)) as {
           results?: YouTubeVideo[];
+          nextPageToken?: string | null;
           error?: string;
           code?: string;
           geoRequired?: boolean;
@@ -244,7 +338,11 @@ export function SongSearch({
               ownerAction: body.code ? OWNER_ACTION_CODES.has(body.code) : false,
             });
           } else {
-            setState({ kind: "results", results: body.results ?? [] });
+            setState({
+              kind: "results",
+              results: body.results ?? [],
+              nextPageToken: body.nextPageToken ?? null,
+            });
           }
         }
       } catch {
@@ -262,7 +360,127 @@ export function SongSearch({
       controller.abort();
       clearTimeout(timer);
     };
-  }, [query, roomCode, canSearch]);
+  }, [query, duration, order, karaoke, roomCode, canSearch]);
+
+  // Sugestões locais. Só custo de rede próprio; sem endpoint do Google.
+  useEffect(() => {
+    if (!canSearch || !suggestOpen) return;
+    const trimmed = query.trim();
+    if (looksLikeYouTubeInput(trimmed)) return;
+    const controller = new AbortController();
+    suggestAbortRef.current?.abort();
+    suggestAbortRef.current = controller;
+
+    const timer = setTimeout(async () => {
+      try {
+        const response = await fetch(
+          `/api/youtube/suggest?q=${encodeURIComponent(trimmed)}`,
+          { signal: controller.signal, headers: { Accept: "application/json" } }
+        );
+        if (!response.ok) return;
+        const body = (await readJson(response)) as { suggestions?: unknown };
+        if (controller.signal.aborted) return;
+        const list = Array.isArray(body.suggestions)
+          ? body.suggestions.filter((item): item is string => typeof item === "string")
+          : [];
+        setSuggestions(list.slice(0, 8));
+        setSuggestIndex(-1);
+      } catch {
+        // Sugestão é enfeite: falhar em silêncio não pode atrapalhar a busca.
+      }
+    }, SUGGEST_DEBOUNCE_MS);
+
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [query, suggestOpen, canSearch]);
+
+  function selectSuggestion(value: string) {
+    setQuery(value);
+    setSuggestOpen(false);
+    setSuggestions([]);
+    setSuggestIndex(-1);
+  }
+
+  function handleSearchKeyDown(event: React.KeyboardEvent<HTMLInputElement>) {
+    if (!suggestOpen || suggestions.length === 0) return;
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      setSuggestIndex((index) => (index + 1) % suggestions.length);
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      setSuggestIndex((index) => (index <= 0 ? suggestions.length - 1 : index - 1));
+    } else if (event.key === "Enter" && suggestIndex >= 0) {
+      event.preventDefault();
+      selectSuggestion(suggestions[suggestIndex]);
+    } else if (event.key === "Escape") {
+      setSuggestOpen(false);
+    }
+  }
+
+  async function handleLoadMore() {
+    if (state.kind !== "results") return;
+    if (!state.nextPageToken || state.loadingMore) return;
+
+    const token = state.nextPageToken;
+    const controller = new AbortController();
+    loadMoreRef.current = controller;
+    setState({ ...state, loadingMore: true });
+
+    const params = new URLSearchParams({
+      room: roomCode,
+      q: query.trim(),
+      pageToken: token,
+    });
+    if (duration !== "any") params.set("duration", duration);
+    if (order !== "relevance") params.set("order", order);
+    if (karaoke) params.set("karaoke", "1");
+
+    try {
+      const response = await fetch(`/api/youtube/search?${params.toString()}`, {
+        signal: controller.signal,
+        headers: { Accept: "application/json" },
+      });
+      const body = (await readJson(response)) as {
+        results?: YouTubeVideo[];
+        nextPageToken?: string | null;
+        error?: string;
+      };
+      if (controller.signal.aborted) return;
+      if (!response.ok) {
+        toast.error(body.error ?? "Não foi possível carregar mais músicas.");
+        setState((prev) =>
+          prev.kind === "results" ? { ...prev, loadingMore: false } : prev
+        );
+        return;
+      }
+      const more = body.results ?? [];
+      setState((prev) => {
+        if (prev.kind !== "results") return prev;
+        const seen = new Set(prev.results.map((video) => video.videoId));
+        const merged = [...prev.results];
+        for (const video of more) {
+          if (seen.has(video.videoId)) continue;
+          seen.add(video.videoId);
+          merged.push(video);
+        }
+        return {
+          kind: "results",
+          results: merged,
+          nextPageToken: body.nextPageToken ?? null,
+          loadingMore: false,
+        };
+      });
+    } catch {
+      if (!controller.signal.aborted) {
+        toast.error("Falha de rede ao carregar mais músicas.");
+        setState((prev) =>
+          prev.kind === "results" ? { ...prev, loadingMore: false } : prev
+        );
+      }
+    }
+  }
 
   async function handleGrantLocation() {
     setGranting(true);
@@ -340,10 +558,9 @@ export function SongSearch({
           ? `${video.title} — ${label}. “${result.replaced.title}” saiu da fila: cada participante tem uma música ativa por vez.`
           : `${video.title} — ${label}`
       );
-      // Não empurra mais para o player: pedir música não é "assistir". Quem pede
-      // volta para a tela da mesa, onde vê a fila realtime, o status do pedido e
-      // o botão de abrir o player — e quem não quiser assistir, não é levado.
-      router.push(`/salas/${roomCode}`);
+      // Permanece na busca (paridade com o YouTube): dá para pedir várias
+      // músicas seguidas sem ir e voltar. O badge "na fila" marca o que já
+      // entrou, e o link no topo leva à fila quando a pessoa terminar.
     } else {
       if (result.geoRequired) {
         toast.error(result.error);
@@ -354,13 +571,112 @@ export function SongSearch({
     }
   }
 
+  function renderResult(video: YouTubeVideo, keyPrefix = "") {
+    const durationLabel = formatDurationSeconds(video.durationSeconds);
+    const views = formatViewCount(video.viewCount);
+    const isAdded = !isReplace && added.has(video.videoId);
+    return (
+      <li
+        key={`${keyPrefix}${video.videoId}`}
+        className="border-border bg-background flex items-center gap-3 rounded-xl border p-2"
+      >
+        <div className="relative shrink-0">
+          {video.thumbnailUrl ? (
+            <div
+              className="bg-muted relative aspect-video w-[120px] rounded-lg"
+              style={{
+                backgroundImage: `url(${video.thumbnailUrl})`,
+                backgroundSize: "cover",
+                backgroundPosition: "center",
+              }}
+              aria-hidden
+            />
+          ) : (
+            <div className="bg-muted flex aspect-video w-[120px] items-center justify-center rounded-lg">
+              <Music2 className="text-muted-foreground size-5" />
+            </div>
+          )}
+          {durationLabel && (
+            <span className="absolute right-1 bottom-1 rounded bg-black/80 px-1 text-xs font-medium text-white">
+              {durationLabel}
+            </span>
+          )}
+        </div>
+        <div className="min-w-0 flex-1">
+          <p className="line-clamp-2 text-sm font-medium">{video.title}</p>
+          {(video.channelTitle || views) && (
+            <p className="text-muted-foreground truncate text-xs">
+              {video.channelTitle ?? ""}
+              {video.channelTitle && views ? " · " : ""}
+              {views ?? ""}
+            </p>
+          )}
+        </div>
+        {isAdded ? (
+          <Badge variant="secondary">na fila</Badge>
+        ) : (
+          <Button
+            size="icon"
+            onClick={() => handleAdd(video)}
+            disabled={adding === video.videoId || ownSongPlaying}
+            aria-label={
+              isReplace ? `Trocar por ${video.title}` : `Adicionar ${video.title} à fila`
+            }
+            title={
+              ownSongPlaying
+                ? ownSong.noStop
+                  ? `Você já tem ${ownSong.maxActive} músicas na fila nesta sala`
+                  : "Você já tem uma música tocando nesta sala"
+                : isReplace
+                  ? "Trocar por esta música"
+                  : "Adicionar à fila"
+            }
+          >
+            {adding === video.videoId ? (
+              <LoaderCircle className="size-4 animate-spin" />
+            ) : isReplace ? (
+              <Repeat2 className="size-4" />
+            ) : (
+              <Plus className="size-4" />
+            )}
+          </Button>
+        )}
+      </li>
+    );
+  }
+
   function placesLabel() {
     if (!query.trim()) {
       return (
         <p className="text-muted-foreground text-sm">
-          Digite o nome da música (ou artista) para buscar no YouTube.
+          Digite o nome da música (ou artista) para buscar no YouTube. Você também pode
+          colar o link de um vídeo.
         </p>
       );
+    }
+    if (looksLikeYouTubeInput(query.trim())) {
+      if (!link || link.kind === "loading") {
+        return (
+          <span className="text-muted-foreground flex items-center gap-2 text-sm">
+            <LoaderCircle className="size-4 animate-spin" />
+            lendo o link do YouTube…
+          </span>
+        );
+      }
+      if (link.kind === "error") {
+        return (
+          <div className="flex flex-col gap-2">
+            <p className="text-muted-foreground text-sm">{link.message}</p>
+            {link.code === "NOT_EMBEDDABLE" && (
+              <p className="text-muted-foreground text-xs">
+                Dica: procure a versão “karaokê” ou “ao vivo” — alguns clipes oficiais
+                bloqueiam o player.
+              </p>
+            )}
+          </div>
+        );
+      }
+      return <ul className="flex flex-col gap-2">{renderResult(link.video, "link-")}</ul>;
     }
     switch (state.kind) {
       case "loading":
@@ -374,85 +690,35 @@ export function SongSearch({
         if (state.results.length === 0) {
           return (
             <p className="text-muted-foreground text-sm">
-              Nada encontrado. Tente outra busca.
+              Nada encontrado. Tente outra busca ou colar um link.
             </p>
           );
         }
         return (
-          <ul className="flex flex-col gap-2">
-            {state.results.map((video) => {
-              const duration = formatDurationSeconds(video.durationSeconds);
-              const isAdded = !isReplace && added.has(video.videoId);
-              return (
-                <li
-                  key={video.videoId}
-                  className="border-border bg-background flex items-center gap-3 rounded-xl border p-2"
-                >
-                  <div className="relative shrink-0">
-                    {video.thumbnailUrl ? (
-                      <div
-                        className="bg-muted relative aspect-video w-[120px] rounded-lg"
-                        style={{
-                          backgroundImage: `url(${video.thumbnailUrl})`,
-                          backgroundSize: "cover",
-                          backgroundPosition: "center",
-                        }}
-                        aria-hidden
-                      />
-                    ) : (
-                      <div className="bg-muted flex aspect-video w-[120px] items-center justify-center rounded-lg">
-                        <Music2 className="text-muted-foreground size-5" />
-                      </div>
-                    )}
-                    {duration && (
-                      <span className="absolute right-1 bottom-1 rounded bg-black/80 px-1 text-xs font-medium text-white">
-                        {duration}
-                      </span>
-                    )}
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <p className="line-clamp-2 text-sm font-medium">{video.title}</p>
-                    {video.channelTitle && (
-                      <p className="text-muted-foreground truncate text-xs">
-                        {video.channelTitle}
-                      </p>
-                    )}
-                  </div>
-                  {isAdded ? (
-                    <Badge variant="secondary">na fila</Badge>
-                  ) : (
-                    <Button
-                      size="icon"
-                      onClick={() => handleAdd(video)}
-                      disabled={adding === video.videoId || ownSongPlaying}
-                      aria-label={
-                        isReplace
-                          ? `Trocar por ${video.title}`
-                          : `Adicionar ${video.title} à fila`
-                      }
-                      title={
-                        ownSongPlaying
-                          ? ownSong.noStop
-                            ? `Você já tem ${ownSong.maxActive} músicas na fila nesta sala`
-                            : "Você já tem uma música tocando nesta sala"
-                          : isReplace
-                            ? "Trocar por esta música"
-                            : "Adicionar à fila"
-                      }
-                    >
-                      {adding === video.videoId ? (
-                        <LoaderCircle className="size-4 animate-spin" />
-                      ) : isReplace ? (
-                        <Repeat2 className="size-4" />
-                      ) : (
-                        <Plus className="size-4" />
-                      )}
-                    </Button>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
+          <div className="flex flex-col gap-2">
+            <ul className="flex flex-col gap-2">
+              {state.results.map((video) => renderResult(video))}
+            </ul>
+            {/* Só a primeira página é automática: cada "page" custa 100
+                unidades, então carregar mais é uma escolha explícita. */}
+            {state.nextPageToken && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => void handleLoadMore()}
+                disabled={state.loadingMore}
+                className="w-fit rounded-full"
+              >
+                {state.loadingMore ? (
+                  <LoaderCircle className="size-3.5 animate-spin" />
+                ) : (
+                  <Plus className="size-3.5" />
+                )}
+                Carregar mais
+              </Button>
+            )}
+          </div>
         );
       case "error":
         return (
@@ -619,15 +885,44 @@ export function SongSearch({
       )}
 
       <div className="relative">
-        <Search className="text-muted-foreground pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2" />
+        {looksLikeYouTubeInput(query.trim()) ? (
+          <Link2 className="text-muted-foreground pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2" />
+        ) : (
+          <Search className="text-muted-foreground pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2" />
+        )}
         <Input
           value={query}
           disabled={canSearch === false}
-          onChange={(event) => setQuery(event.target.value)}
+          onChange={(event) => {
+            const value = event.target.value;
+            setQuery(value);
+            setSuggestOpen(true);
+            // Limpar aqui (e não no efeito) evita setState síncrono no efeito,
+            // que o lint do React Compiler barra.
+            if (!value.trim()) {
+              setState({ kind: "idle" });
+              setLink(null);
+            }
+            if (looksLikeYouTubeInput(value.trim())) {
+              setSuggestions([]);
+              setSuggestIndex(-1);
+            }
+          }}
+          onFocus={() => setSuggestOpen(true)}
+          onBlur={() => setTimeout(() => setSuggestOpen(false), 120)}
+          onKeyDown={handleSearchKeyDown}
+          autoComplete="off"
+          role="combobox"
+          aria-expanded={suggestOpen && suggestions.length > 0}
+          aria-controls="song-search-suggestions"
+          aria-autocomplete="list"
+          aria-activedescendant={
+            suggestIndex >= 0 ? `song-search-suggestion-${suggestIndex}` : undefined
+          }
           placeholder={
             isReplace
               ? "Buscar a música que vai substituir…"
-              : "Buscar música no YouTube…"
+              : "Buscar música ou colar um link do YouTube…"
           }
           className="h-12 rounded-xl pr-9 pl-9 text-base"
           aria-label="Buscar música no YouTube"
@@ -635,13 +930,126 @@ export function SongSearch({
         {query && (
           <button
             type="button"
-            onClick={() => setQuery("")}
+            onClick={() => {
+              setQuery("");
+              setSuggestions([]);
+              setLink(null);
+              setState({ kind: "idle" });
+            }}
             className="text-muted-foreground hover:text-foreground absolute top-1/2 right-3 -translate-y-1/2"
             aria-label="Limpar busca"
           >
             <X className="size-4" />
           </button>
         )}
+
+        {suggestOpen && suggestions.length > 0 && (
+          <ul
+            id="song-search-suggestions"
+            role="listbox"
+            aria-label="Sugestões de busca"
+            className="border-border bg-popover text-popover-foreground absolute z-20 mt-1 max-h-72 w-full overflow-y-auto rounded-xl border p-1 shadow-md"
+          >
+            {suggestions.map((suggestion, index) => (
+              <li
+                key={suggestion}
+                id={`song-search-suggestion-${index}`}
+                role="option"
+                aria-selected={index === suggestIndex}
+              >
+                <button
+                  type="button"
+                  // `preventDefault` mantém o foco no input, senão o blur
+                  // fecha a lista antes do clique.
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => selectSuggestion(suggestion)}
+                  className={`flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-sm ${
+                    index === suggestIndex ? "bg-muted" : "hover:bg-muted/60"
+                  }`}
+                >
+                  <Search className="text-muted-foreground size-3.5 shrink-0" />
+                  <span className="truncate">{suggestion}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-muted-foreground flex items-center gap-1 text-xs">
+          <SlidersHorizontal className="size-3.5" />
+          Filtros
+        </span>
+        <button
+          type="button"
+          onClick={() => setKaraoke((value) => !value)}
+          aria-pressed={karaoke}
+          className={`inline-flex h-11 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition-colors ${
+            karaoke
+              ? "border-primary bg-primary text-primary-foreground"
+              : "border-border bg-background text-muted-foreground hover:text-foreground"
+          }`}
+        >
+          <Music2 className="size-3.5" />
+          Karaokê primeiro
+        </button>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-11 gap-1 rounded-full px-3 text-xs"
+            >
+              {DURATION_OPTIONS.find((option) => option.value === duration)?.label}
+              <ChevronDown className="size-3.5" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start">
+            {DURATION_OPTIONS.map((option) => (
+              <DropdownMenuItem
+                key={option.value}
+                onSelect={() => setDuration(option.value)}
+              >
+                <Check
+                  className={`size-3.5 ${
+                    duration === option.value ? "opacity-100" : "opacity-0"
+                  }`}
+                />
+                {option.label}
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-11 gap-1 rounded-full px-3 text-xs"
+            >
+              {ORDER_OPTIONS.find((option) => option.value === order)?.label}
+              <ChevronDown className="size-3.5" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start">
+            {ORDER_OPTIONS.map((option) => (
+              <DropdownMenuItem
+                key={option.value}
+                onSelect={() => setOrder(option.value)}
+              >
+                <Check
+                  className={`size-3.5 ${
+                    order === option.value ? "opacity-100" : "opacity-0"
+                  }`}
+                />
+                {option.label}
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
 
       {placesLabel()}

@@ -83,6 +83,36 @@ function renderSearch(props: Partial<React.ComponentProps<typeof SongSearch>> = 
   return render(searchElement(props));
 }
 
+/**
+ * `fetch` roteado por URL: a tela agora fala com três rotas (search, suggest,
+ * resolve). Devolver o mesmo corpo para todas esconderia justamente o que o
+ * teste quer provar (qual rota foi chamada e com qual query string).
+ */
+function stubFetch(
+  handler: (url: string) => { ok?: boolean; status?: number; body: unknown }
+) {
+  const fn = vi.fn(async (input: RequestInfo | URL) => {
+    const url =
+      typeof input === "string"
+        ? input
+        : input instanceof URL
+          ? input.toString()
+          : input.url;
+    const result = handler(url);
+    return {
+      ok: result.ok ?? true,
+      status: result.status ?? 200,
+      json: async () => result.body,
+    };
+  });
+  vi.stubGlobal("fetch", fn);
+  return fn;
+}
+
+function calledUrls(fn: ReturnType<typeof stubFetch>): string[] {
+  return fn.mock.calls.map((call) => String(call[0]));
+}
+
 /** Busca na API (debounce de 500 ms) e devolve o botão da primeira música. */
 async function searchAndGetReplaceButton(query = "evidencias") {
   fireEvent.change(screen.getByLabelText("Buscar música no YouTube"), {
@@ -232,10 +262,12 @@ describe("SongSearch — modo troca (Bloco D)", () => {
       video: VIDEO,
     });
     expect(mocks.replaceQueueSongAction).not.toHaveBeenCalled();
-    expect(screen.getByPlaceholderText("Buscar música no YouTube…")).toBeInTheDocument();
+    expect(
+      screen.getByPlaceholderText("Buscar música ou colar um link do YouTube…")
+    ).toBeInTheDocument();
   });
 
-  it("devolve o participante para a tela da sala depois de pedir a música", async () => {
+  it("permanece na busca depois de pedir a música (dá para pedir várias)", async () => {
     renderSearch();
 
     fireEvent.change(screen.getByLabelText("Buscar música no YouTube"), {
@@ -251,8 +283,10 @@ describe("SongSearch — modo troca (Bloco D)", () => {
       await Promise.resolve();
     });
 
-    // Pedir música não é assistir: volta para a mesa, onde o player é escolha.
-    expect(mocks.push).toHaveBeenCalledWith("/salas/KARAOKE");
+    // Paridade com o YouTube: pedir música não navega; o badge "na fila"
+    // confirma que entrou e a busca continua ali para o próximo pedido.
+    expect(mocks.push).not.toHaveBeenCalled();
+    expect(screen.getByText("na fila")).toBeInTheDocument();
     // E a sala é avisada: era o aviso que não existia, e a lista alheia não
     // atualizava quando alguém pedia/trocava uma música.
     expect(mocks.announceQueueChange).toHaveBeenCalledWith("KARAOKE");
@@ -625,5 +659,130 @@ describe("SongSearch — erros de busca (Fase 8f)", () => {
     expect(screen.getByText(/aguarde um pouco\)/)).toBeTruthy();
     // Rate limit não é problema de configuração: nada de atalho para o host.
     expect(screen.queryByRole("link", { name: /configurações da sala/i })).toBeNull();
+  });
+});
+
+/**
+ * Fase B (2026-12-07): paridade de interação com o YouTube — sugestões, link
+ * colado, "carregar mais" e filtros. Só a primeira página é automática; as
+ * demais custam 100 unidades cada e por isso são um clique explícito.
+ */
+describe("SongSearch — paridade com o YouTube", () => {
+  const VIDEO_2: YouTubeVideo = {
+    ...VIDEO,
+    videoId: "def456",
+    title: "Outra música",
+  };
+
+  it("completa a busca com sugestões locais e busca ao escolher uma", async () => {
+    const fetchFn = stubFetch((url) =>
+      url.includes("/api/youtube/suggest")
+        ? { body: { suggestions: ["Ana Castela", "Ana Castela karaokê"] } }
+        : { body: { results: [VIDEO], nextPageToken: null } }
+    );
+    renderSearch();
+
+    const input = screen.getByLabelText("Buscar música no YouTube");
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: "ana" } });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(200);
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Ana Castela" }));
+    expect(input).toHaveValue("Ana Castela");
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+
+    expect(
+      calledUrls(fetchFn).some(
+        (url) =>
+          url.includes("/api/youtube/search") &&
+          (url.includes("q=Ana+Castela") || url.includes("q=Ana%20Castela"))
+      )
+    ).toBe(true);
+  });
+
+  it("cola um link e resolve via videos.list (1 unidade), sem search.list", async () => {
+    const fetchFn = stubFetch((url) =>
+      url.includes("/api/youtube/resolve")
+        ? { body: { video: VIDEO } }
+        : { body: { results: [], nextPageToken: null } }
+    );
+    renderSearch();
+
+    fireEvent.change(screen.getByLabelText("Buscar música no YouTube"), {
+      target: { value: "https://youtu.be/dQw4w9WgXcQ" },
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+
+    const urls = calledUrls(fetchFn);
+    expect(urls.some((url) => url.includes("/api/youtube/resolve"))).toBe(true);
+    expect(urls.some((url) => url.includes("/api/youtube/search"))).toBe(false);
+    expect(
+      screen.getByRole("button", { name: `Adicionar ${VIDEO.title} à fila` })
+    ).toBeInTheDocument();
+  });
+
+  it("carrega a próxima página com pageToken e junta sem duplicar", async () => {
+    const fetchFn = stubFetch((url) =>
+      url.includes("pageToken=P2")
+        ? { body: { results: [VIDEO_2, VIDEO], nextPageToken: null } }
+        : { body: { results: [VIDEO], nextPageToken: "P2" } }
+    );
+    renderSearch();
+
+    fireEvent.change(screen.getByLabelText("Buscar música no YouTube"), {
+      target: { value: "evidencias" },
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Carregar mais/ }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(
+      calledUrls(fetchFn).some(
+        (url) => url.includes("/api/youtube/search") && url.includes("pageToken=P2")
+      )
+    ).toBe(true);
+    expect(screen.getByText(VIDEO.title)).toBeInTheDocument();
+    expect(screen.getByText(VIDEO_2.title)).toBeInTheDocument();
+    // O vídeo repetido aparece uma vez só.
+    expect(screen.getAllByText(VIDEO.title)).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: /Carregar mais/ })).toBeNull();
+  });
+
+  it("desliga o ranking de karaokê e some o parâmetro da busca", async () => {
+    const fetchFn = stubFetch(() => ({
+      body: { results: [VIDEO], nextPageToken: null },
+    }));
+    renderSearch();
+
+    fireEvent.change(screen.getByLabelText("Buscar música no YouTube"), {
+      target: { value: "evidencias" },
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+
+    const searchUrls = () =>
+      calledUrls(fetchFn).filter((url) => url.includes("/api/youtube/search"));
+    expect(searchUrls().at(-1)).toContain("karaoke=1");
+
+    fireEvent.click(screen.getByRole("button", { name: /Karaokê primeiro/ }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+
+    expect(searchUrls().at(-1)).not.toContain("karaoke=1");
   });
 });

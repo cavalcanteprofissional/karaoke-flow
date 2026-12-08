@@ -2,9 +2,13 @@ import type { BarLocation } from "@/lib/bars/geo";
 import type { RateLimitDecision } from "@/lib/youtube/rate-limit";
 import type { ResolvedApiKey } from "@/lib/youtube/credentials";
 import type { SongCacheStore } from "@/lib/youtube/cache";
-import type { YouTubeVideo } from "@/lib/youtube/types";
+import type {
+  YouTubeSearchFilters,
+  YouTubeSearchPage,
+  YouTubeVideo,
+} from "@/lib/youtube/types";
 import type { GeoCoordinates } from "@/lib/consent/geo";
-import { normalizeQuery } from "@/lib/youtube/cache";
+import { buildSearchCacheKey, normalizeQuery } from "@/lib/youtube/cache";
 import { PRESENCE_ERROR_GEO, checkPresence } from "@/lib/bars/geo";
 import { classifyYouTubeError } from "@/lib/youtube/errors";
 import { YouTubeApiError } from "@/lib/youtube/errors";
@@ -52,11 +56,16 @@ export type SearchPorts = {
   consumeRateLimit: (key: string) => RateLimitDecision;
   cache: SongCacheStore;
   resolveCredential: () => Promise<ResolvedApiKey | null>;
+  /** Página seguinte (`search.list`). Cada página custa +100 unidades. */
+  pageToken?: string | null;
+  filters?: YouTubeSearchFilters;
   runSearch: (params: {
     query: string;
     credential: ResolvedApiKey;
     safeSearch: "strict" | "none";
-  }) => Promise<YouTubeVideo[]>;
+    pageToken: string | null;
+    filters?: YouTubeSearchFilters;
+  }) => Promise<YouTubeSearchPage>;
 };
 
 export type SearchFailure = {
@@ -86,6 +95,7 @@ export type SearchFailure = {
 
 export type SearchSuccess = {
   results: YouTubeVideo[];
+  nextPageToken: string | null;
   cached: boolean;
   source: ResolvedApiKey["source"] | null;
 };
@@ -134,8 +144,13 @@ const SERVER_SEARCH_FAILED: SearchFailure = {
  * injetáveis para testes sem rede nem banco.
  */
 export async function searchYouTubeForRoom(ports: SearchPorts): Promise<SearchOutcome> {
-  const query = normalizeQuery(ports.searchQuery);
-  if (!query) return { ok: false, failure: EMPTY_QUERY };
+  // Duas formas da mesma consulta, de propósito: a normalizada (sem acento, em
+  // ordem alfabética) é só a CHAVE do cache; a busca de verdade vai com o texto
+  // como a pessoa digitou — reordenar a frase antes do Google prejudica a
+  // relevância (ex.: "vai dar namoro").
+  const cacheQuery = normalizeQuery(ports.searchQuery);
+  if (!cacheQuery) return { ok: false, failure: EMPTY_QUERY };
+  const query = ports.searchQuery.trim().replace(/\s+/g, " ");
 
   const limit = await Promise.resolve(
     ports.consumeRateLimit(`${ports.clientIp}:${ports.userId}`)
@@ -199,11 +214,26 @@ export async function searchYouTubeForRoom(ports: SearchPorts): Promise<SearchOu
   }
 
   // O filtro de conteúdo muda o resultado, então faz parte da chave do cache:
-  // "S:" (strict) e "N:" (none) nunca compartilham entrada (item 6).
-  const cacheKey = `${room.safeSearch === "none" ? "N:" : "S:"}${query}`;
+  // "S:" (strict) e "N:" (none) nunca compartilham entrada (item 6). Filtros e
+  // página entram como sufixo; uma busca padrão mantém a chave antiga.
+  const pageToken = ports.pageToken ?? null;
+  const cacheKey = buildSearchCacheKey({
+    query: cacheQuery,
+    safeSearch: room.safeSearch,
+    filters: ports.filters,
+    pageToken,
+  });
   const cached = await ports.cache.get(cacheKey);
   if (cached) {
-    return { ok: true, data: { results: cached, cached: true, source: null } };
+    return {
+      ok: true,
+      data: {
+        results: cached.results,
+        nextPageToken: cached.nextPageToken,
+        cached: true,
+        source: null,
+      },
+    };
   }
 
   /**
@@ -240,13 +270,23 @@ export async function searchYouTubeForRoom(ports: SearchPorts): Promise<SearchOu
   }
 
   try {
-    const results = await ports.runSearch({
+    const page = await ports.runSearch({
       query,
       credential,
       safeSearch: room.safeSearch,
+      pageToken,
+      filters: ports.filters,
     });
-    await ports.cache.put(cacheKey, results);
-    return { ok: true, data: { results, cached: false, source: credential.source } };
+    await ports.cache.put(cacheKey, page);
+    return {
+      ok: true,
+      data: {
+        results: page.results,
+        nextPageToken: page.nextPageToken,
+        cached: false,
+        source: credential.source,
+      },
+    };
   } catch (error) {
     return { ok: false, failure: failureFromSearchError(error) };
   }

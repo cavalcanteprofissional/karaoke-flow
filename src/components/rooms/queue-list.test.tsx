@@ -1,5 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 
 type TestItem = {
   id: string;
@@ -176,6 +185,10 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  // Radix (menus/diálogos modais) bloqueia o body com `pointer-events: none`
+  // enquanto aberto; se um teste termina com um menu aberto, o próximo não
+  // consegue clicar. Limpar aqui isola os casos.
+  document.body.style.pointerEvents = "";
 });
 
 describe("QueueList — aprovação pelo host (Bloco A)", () => {
@@ -237,25 +250,55 @@ describe("QueueList — aprovação pelo host (Bloco A)", () => {
     await waitFor(() => expect(screen.queryByText("Evidências")).toBeNull());
   });
 
-  it("remove: apaga da lista na hora (otimista) e chama a action", async () => {
-    let resolveAction: (value: unknown) => void = () => {};
-    mocks.removeQueueItemAction.mockImplementation(
-      () =>
-        new Promise((resolve) => {
-          resolveAction = resolve;
-        })
-    );
-    renderList();
-    await screen.findByRole("button", { name: "Remover Evidências" });
+  it("remove: some na hora (otimista) e só apaga no banco após a janela de desfazer", async () => {
+    vi.useFakeTimers();
+    try {
+      renderList();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
 
-    fireEvent.click(screen.getByRole("button", { name: "Remover Evidências" }));
+      fireEvent.click(screen.getByRole("button", { name: "Remover Evidências" }));
 
-    // Otimista: some antes da resposta do banco.
-    expect(screen.queryByText("Evidências")).toBeNull();
-    resolveAction({ ok: true, itemId: "item-1" });
-    await waitFor(() =>
-      expect(mocks.removeQueueItemAction).toHaveBeenCalledWith("item-1")
-    );
+      // Otimista: some na hora, mas o banco ainda não foi tocado.
+      expect(screen.queryByText("Evidências")).toBeNull();
+      expect(mocks.removeQueueItemAction).not.toHaveBeenCalled();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      expect(mocks.removeQueueItemAction).toHaveBeenCalledWith("item-1");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("desfazer a remoção cancela o delete e devolve a música", async () => {
+    vi.useFakeTimers();
+    try {
+      renderList();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+
+      mocks.toast.success.mockClear();
+      fireEvent.click(screen.getByRole("button", { name: "Remover Evidências" }));
+      expect(screen.queryByText("Evidências")).toBeNull();
+
+      const options = mocks.toast.success.mock.calls[0]?.[1] as
+        { action?: { onClick?: () => void } } | undefined;
+      act(() => {
+        options?.action?.onClick?.();
+      });
+      expect(screen.getByText("Evidências")).toBeInTheDocument();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      expect(mocks.removeQueueItemAction).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("erro do banco: avisa e volta a mostrar a música (refetch)", async () => {
@@ -715,4 +758,122 @@ describe("QueueList — o host também pede música (Fase 17)", () => {
 
     expect(screen.queryByRole("link", { name: /Pedir música/i })).toBeNull();
   });
+});
+
+/**
+ * Fase B (2026-12-07): menu ⋮ com "tocar em seguida" (reusa o reorder host-only)
+ * e "copiar link". O menu consolida a ação no celular sem esconder os botões
+ * que já existiam.
+ */
+describe("QueueList — swipe no mobile", () => {
+  it("arrastar o próprio item para a esquerda remove com desfazer", async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.state.items = [
+        item({
+          id: "item-a",
+          title: "A",
+          status: "approved",
+          added_by_user_id: "user-9",
+        }),
+      ];
+      renderList({ isHost: false, currentUserId: "user-9" });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+
+      const row = screen.getByText("A").closest("li");
+      expect(row).not.toBeNull();
+      fireEvent.touchStart(row!, { touches: [{ clientX: 200, clientY: 10 }] });
+      fireEvent.touchMove(row!, { touches: [{ clientX: 120, clientY: 12 }] });
+      fireEvent.touchEnd(row!);
+
+      // Remove otimista; o banco só é tocado depois da janela de desfazer.
+      expect(screen.queryByText("A")).toBeNull();
+      expect(mocks.removeQueueItemAction).not.toHaveBeenCalled();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      expect(mocks.removeQueueItemAction).toHaveBeenCalledWith("item-a");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("swipe curto (abaixo do limiar) não remove", async () => {
+    mocks.state.items = [
+      item({
+        id: "item-a",
+        title: "A",
+        status: "approved",
+        added_by_user_id: "user-9",
+      }),
+    ];
+    renderList({ isHost: false, currentUserId: "user-9" });
+    await screen.findByText("A");
+
+    const row = screen.getByText("A").closest("li")!;
+    fireEvent.touchStart(row, { touches: [{ clientX: 200, clientY: 10 }] });
+    fireEvent.touchMove(row, { touches: [{ clientX: 180, clientY: 12 }] });
+    fireEvent.touchEnd(row);
+
+    expect(screen.getByText("A")).toBeInTheDocument();
+    expect(mocks.removeQueueItemAction).not.toHaveBeenCalled();
+  });
+});
+
+describe("QueueList — menu de ações (paridade com o YouTube)", () => {
+  function twoApproved() {
+    mocks.state.items = [
+      item({ id: "item-a", title: "A", status: "approved", position: 1 }),
+      item({ id: "item-b", title: "B", status: "approved", position: 2 }),
+    ];
+  }
+
+  it("host toca 'tocar em seguida' e o item vai para a frente das aprovadas", async () => {
+    const user = userEvent.setup();
+    twoApproved();
+    renderList({ isHost: true });
+
+    await screen.findByText("B");
+    await user.click(screen.getByRole("button", { name: "Mais ações para B" }));
+    await user.click(await screen.findByRole("menuitem", { name: /Tocar em seguida/ }));
+
+    await waitFor(() =>
+      expect(mocks.reorderQueueAction).toHaveBeenCalledWith(ROOM_ID, ["item-b", "item-a"])
+    );
+    // Deixa o commit assíncrono (anúncios + refetch) terminar antes do próximo
+    // caso; um update pendente no unmount atrapalha o próximo menu no jsdom.
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+  }, 15_000);
+
+  it("participante abre a folha de ações no mobile e vê copiar link, sem reordenar", async () => {
+    const user = userEvent.setup();
+    mocks.state.items = [
+      item({
+        id: "item-a",
+        title: "A",
+        status: "approved",
+        position: 1,
+        added_by_user_id: "user-9",
+      }),
+    ];
+    renderList({ isHost: false, currentUserId: "user-9" });
+
+    await screen.findByText("A");
+    await user.click(screen.getByRole("button", { name: "Abrir ações para A" }));
+
+    const sheet = await screen.findByRole("dialog");
+    expect(
+      within(sheet).getByRole("button", { name: /Copiar link/ })
+    ).toBeInTheDocument();
+    expect(within(sheet).queryByRole("button", { name: /Tocar em seguida/ })).toBeNull();
+
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  }, 15_000);
 });

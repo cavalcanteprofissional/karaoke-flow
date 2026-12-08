@@ -48,7 +48,7 @@ function basePorts(overrides: Partial<SearchPorts> = {}): SearchPorts {
     }),
     cache: { get: async () => null, put: async () => {} },
     resolveCredential: async () => ({ key: "AIzaSy-X", source: "app" }),
-    runSearch: async () => [RESULT],
+    runSearch: async () => ({ results: [RESULT], nextPageToken: null }),
     ...overrides,
   };
 }
@@ -111,7 +111,7 @@ describe("searchYouTubeForRoom", () => {
         },
         runSearch: async ({ safeSearch }) => {
           received = safeSearch;
-          return [RESULT];
+          return { results: [RESULT], nextPageToken: null };
         },
       })
     );
@@ -124,14 +124,17 @@ describe("searchYouTubeForRoom", () => {
     let credentials = 0;
     const outcome = await searchYouTubeForRoom(
       basePorts({
-        cache: { get: async () => [RESULT], put: async () => {} },
+        cache: {
+          get: async () => ({ results: [RESULT], nextPageToken: null }),
+          put: async () => {},
+        },
         resolveCredential: async () => {
           credentials += 1;
           return { key: "X", source: "dev" };
         },
         runSearch: async () => {
           searches += 1;
-          return [RESULT];
+          return { results: [RESULT], nextPageToken: null };
         },
       })
     );
@@ -323,7 +326,7 @@ describe("searchYouTubeForRoom", () => {
         resolveCredential: async () => null,
         runSearch: async () => {
           searches += 1;
-          return [RESULT];
+          return { results: [RESULT], nextPageToken: null };
         },
       })
     );
@@ -396,5 +399,40 @@ describe("searchYouTubeForRoom", () => {
     if (outcome.ok) return;
     expect(outcome.failure.code).toBe("CREDENTIAL_NOT_CONFIGURED");
     expect(outcome.failure.hint).not.toContain("configurações da sala");
+  });
+
+  it("filtros e página compõem a chave e chegam ao runSearch", async () => {
+    let seenKey = "";
+    let seenPage: string | null = null;
+    let seenFilters: unknown = null;
+    const outcome = await searchYouTubeForRoom(
+      basePorts({
+        pageToken: "TOKEN",
+        filters: { duration: "long", order: "viewCount", karaoke: true },
+        cache: {
+          get: async (key) => {
+            seenKey = key;
+            return null;
+          },
+          put: async () => {},
+        },
+        runSearch: async ({ pageToken, filters }) => {
+          seenPage = pageToken;
+          seenFilters = filters;
+          return { results: [RESULT], nextPageToken: "NEXT" };
+        },
+      })
+    );
+
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    expect(outcome.data.nextPageToken).toBe("NEXT");
+    expect(seenPage).toBe("TOKEN");
+    expect(seenFilters).toEqual({ duration: "long", order: "viewCount", karaoke: true });
+    expect(seenKey).toContain("S:ana castela#");
+    expect(seenKey).toContain("d=long");
+    expect(seenKey).toContain("o=viewCount");
+    expect(seenKey).toContain("k=1");
+    expect(seenKey).toContain("p=TOKEN");
   });
 });

@@ -3,18 +3,24 @@
 import {
   useCallback,
   useEffect,
+  useRef,
   useState,
   type CSSProperties,
   type ReactNode,
+  type TouchEvent,
 } from "react";
 import {
   Check,
   Clock,
+  Copy,
   GripVertical,
   ListMusic,
   LoaderCircle,
   Mic2,
+  MoreVertical,
+  Music2,
   Repeat2,
+  SkipForward,
   Trash2,
   X,
 } from "lucide-react";
@@ -42,6 +48,12 @@ import { CSS } from "@dnd-kit/utilities";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import {
   Card,
   CardAction,
   CardContent,
@@ -49,6 +61,14 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+  SheetTrigger,
+} from "@/components/ui/sheet";
 import { EmptyState } from "@/components/shared/empty-state";
 import { createClient } from "@/lib/supabase/client";
 import {
@@ -106,6 +126,13 @@ type QueueListProps = {
  */
 const POLL_MS = 10_000;
 
+/**
+ * Janela do "desfazer remoção". O delete só vai ao banco depois disso; nesse
+ * meio-tempo a linha some da tela (otimista) e o toast oferece desfazer. Curto
+ * o bastante para não segurar lixo, longo o bastante para o dedo errado voltar.
+ */
+const UNDO_WINDOW_MS = 5_000;
+
 export function QueueList({
   roomId,
   roomCode,
@@ -120,6 +147,12 @@ export function QueueList({
   const [busy, setBusy] = useState<string | null>(null);
   /** Ordem das aprovadas durante o drag/⬆/⬇, antes do fetch reconciliar. */
   const [draftOrder, setDraftOrder] = useState<string[] | null>(null);
+  /**
+   * Ids com delete agendado. O `fetchItems` filtra por eles para um broadcast
+   * alheio (ou o poll) não ressuscitar a linha durante a janela de desfazer.
+   */
+  const pendingRemovalRef = useRef<Set<string>>(new Set());
+  const undoTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
 
   // `distance` evita que o scroll do celular seja capturado como arrasto; o
   // KeyboardSensor mantém o reorden acessível sem mouse.
@@ -139,7 +172,9 @@ export function QueueList({
       .in("status", QUEUE_VISIBLE_STATUSES)
       .order("position", { ascending: true })
       .limit(100);
-    const list = (data ?? []) as QueueItem[];
+    const list = ((data ?? []) as QueueItem[]).filter(
+      (item) => !pendingRemovalRef.current.has(item.id)
+    );
     setItems(list);
 
     // `profiles_public` é uma view (sem FK para PostgREST): o nome de quem pediu
@@ -220,20 +255,67 @@ export function QueueList({
     };
   }, [roomId, roomCode, fetchItems]);
 
+  /**
+   * Remoção com desfazer: a linha some na hora, mas o `delete` só vai ao banco
+   * depois de `UNDO_WINDOW_MS`. Enquanto isso o id fica "congelado" em
+   * `pendingRemovalRef`, para um refetch não trazer a música de volta.
+   */
+  function scheduleRemove(item: QueueItem) {
+    pendingRemovalRef.current.add(item.id);
+    setItems((prev) => prev.filter((i) => i.id !== item.id));
+
+    const timer = setTimeout(async () => {
+      undoTimersRef.current.delete(item.id);
+      const result = await removeQueueItemAction(item.id);
+      if (!result.ok) {
+        pendingRemovalRef.current.delete(item.id);
+        toast.error(result.error ?? "Não foi possível remover a música.");
+        void fetchItems();
+        return;
+      }
+      pendingRemovalRef.current.delete(item.id);
+      await Promise.all([
+        announcePlaybackChange(roomCode),
+        announceQueueChange(roomCode),
+      ]);
+      void fetchItems();
+    }, UNDO_WINDOW_MS);
+
+    undoTimersRef.current.set(item.id, timer);
+    toast.success(`${item.title} — removida da fila.`, {
+      action: {
+        label: "Desfazer",
+        onClick: () => undoRemove(item),
+      },
+    });
+  }
+
+  function undoRemove(item: QueueItem) {
+    const timer = undoTimersRef.current.get(item.id);
+    if (timer) clearTimeout(timer);
+    undoTimersRef.current.delete(item.id);
+    pendingRemovalRef.current.delete(item.id);
+    setItems((prev) =>
+      prev.some((i) => i.id === item.id)
+        ? prev
+        : [...prev, item].sort((a, b) => a.position - b.position)
+    );
+  }
+
   async function moderate(item: QueueItem, action: "approved" | "rejected" | "remove") {
     if (busy) return;
+    if (action === "remove") {
+      scheduleRemove(item);
+      return;
+    }
+
     setBusy(item.id);
     // Otimista: o participante vê o efeito na hora; o fetch ao final reconcilia.
     setItems((prev) =>
-      action === "remove"
-        ? prev.filter((i) => i.id !== item.id)
-        : prev.map((i) => (i.id === item.id ? { ...i, status: action } : i))
+      prev.map((i) => (i.id === item.id ? { ...i, status: action } : i))
     );
 
-    const result =
-      action === "remove"
-        ? await removeQueueItemAction(item.id)
-        : await setQueueItemStatusAction(item.id, action);
+    const result = await setQueueItemStatusAction(item.id, action);
     setBusy(null);
 
     if (!result.ok) {
@@ -330,6 +412,48 @@ export function QueueList({
     );
   }
 
+  /**
+   * "Tocar em seguida": põe a aprovada na frente das outras aprovadas (o
+   * tocando continua fixo no topo). Reusa o `reorderQueueAction`, que é
+   * host-only — por isso o item do menu só aparece para o host.
+   */
+  function moveToFront(item: QueueItem) {
+    if (busy || item.status !== "approved") return;
+    const others = approvedIds.filter((id) => id !== item.id);
+    void commitOrder([item.id, ...others], item.id);
+  }
+
+  async function copyLink(item: QueueItem) {
+    try {
+      await navigator.clipboard.writeText(
+        `https://www.youtube.com/watch?v=${item.youtube_video_id}`
+      );
+      toast.success("Link copiado.");
+    } catch {
+      toast.error("Não foi possível copiar o link.");
+    }
+  }
+
+  /**
+   * Menu ⋮: dropdown no desktop e bottom sheet no toque (celular). O conjunto de
+   * ações é o mesmo; o sheet evita alvos minúsculos no polegar.
+   */
+  function actionsMenu(item: QueueItem) {
+    return (
+      <RowActions
+        item={item}
+        roomCode={roomCode}
+        canReorder={isHost && item.status === "approved"}
+        canReplace={canReplace(item)}
+        canRemove={isHost || item.added_by_user_id === currentUserId}
+        busy={busy !== null}
+        onMoveToFront={() => moveToFront(item)}
+        onRemove={() => void moderate(item, "remove")}
+        onCopyLink={() => void copyLink(item)}
+      />
+    );
+  }
+
   function replaceButton(item: QueueItem) {
     if (!canReplace(item)) return null;
     return (
@@ -337,6 +461,7 @@ export function QueueList({
         asChild
         size="icon"
         variant="ghost"
+        className="max-sm:hidden"
         aria-label={`Trocar ${item.title}`}
         title="Trocar esta música"
       >
@@ -353,6 +478,7 @@ export function QueueList({
         type="button"
         size="icon"
         variant="ghost"
+        className="max-sm:hidden"
         aria-label={`Remover ${item.title}`}
         disabled={busy === item.id}
         onClick={() => moderate(item, "remove")}
@@ -380,7 +506,7 @@ export function QueueList({
             no nome acessível do heading ("Fila de músicasPedir música"). */}
         {canRequest && (
           <CardAction>
-            <Button asChild size="sm" variant="outline">
+            <Button asChild size="sm" variant="outline" className="h-11">
               <Link href={`/salas/${roomCode}/buscar`}>
                 <Mic2 className="size-3.5" />
                 Pedir música
@@ -448,6 +574,7 @@ export function QueueList({
                       <X className="text-destructive size-4" />
                     </Button>
                     {removeButton(item)}
+                    {actionsMenu(item)}
                   </div>
                 </li>
               ))}
@@ -490,7 +617,13 @@ export function QueueList({
                 key={item.id}
                 item={item}
                 meta={metaLine(item)}
-                trailing={removeButton(item)}
+                onSwipeRemove={isHost ? () => void moderate(item, "remove") : undefined}
+                trailing={
+                  <>
+                    {removeButton(item)}
+                    {actionsMenu(item)}
+                  </>
+                }
               />
             ))}
           </ul>
@@ -527,6 +660,7 @@ export function QueueList({
                           <>
                             {replaceButton(item)}
                             {removeButton(item)}
+                            {actionsMenu(item)}
                           </>
                         }
                       />
@@ -542,6 +676,12 @@ export function QueueList({
                     key={item.id}
                     item={item}
                     meta={metaLine(item)}
+                    onSwipeRemove={
+                      item.added_by_user_id === currentUserId &&
+                      ["pending", "approved"].includes(item.status)
+                        ? () => void moderate(item, "remove")
+                        : undefined
+                    }
                     trailing={
                       isHost ? (
                         removeButton(item)
@@ -554,6 +694,7 @@ export function QueueList({
                                 type="button"
                                 size="sm"
                                 variant="ghost"
+                                className="max-sm:hidden"
                                 disabled={busy === item.id}
                                 onClick={() => moderate(item, "remove")}
                               >
@@ -565,6 +706,7 @@ export function QueueList({
                                 Tirar da fila
                               </Button>
                             )}
+                          {actionsMenu(item)}
                         </>
                       )
                     }
@@ -574,6 +716,147 @@ export function QueueList({
             )}
       </CardContent>
     </Card>
+  );
+}
+
+type RowActionsProps = {
+  item: QueueItem;
+  roomCode: string;
+  canReorder: boolean;
+  canReplace: boolean;
+  canRemove: boolean;
+  busy: boolean;
+  onMoveToFront: () => void;
+  onRemove: () => void;
+  onCopyLink: () => void;
+};
+
+/** Ações da linha em dois invólucros: dropdown (≥sm) e bottom sheet (<sm). */
+function RowActions({
+  item,
+  roomCode,
+  canReorder,
+  canReplace,
+  canRemove,
+  busy,
+  onMoveToFront,
+  onRemove,
+  onCopyLink,
+}: RowActionsProps) {
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const closeThen = (action: () => void) => {
+    setSheetOpen(false);
+    action();
+  };
+
+  return (
+    <>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button
+            type="button"
+            size="icon"
+            variant="ghost"
+            className="max-sm:hidden"
+            aria-label={`Mais ações para ${item.title}`}
+          >
+            <MoreVertical className="size-4" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          {canReorder && (
+            <>
+              <DropdownMenuItem onSelect={onMoveToFront} disabled={busy}>
+                <SkipForward className="size-4" />
+                Tocar em seguida
+              </DropdownMenuItem>
+            </>
+          )}
+          {canReplace && (
+            <DropdownMenuItem asChild>
+              <Link href={`/salas/${roomCode}/buscar?trocar=${item.id}`}>
+                <Repeat2 className="size-4" />
+                Trocar música
+              </Link>
+            </DropdownMenuItem>
+          )}
+          <DropdownMenuItem onSelect={onCopyLink}>
+            <Copy className="size-4" />
+            Copiar link
+          </DropdownMenuItem>
+          {canRemove && (
+            <DropdownMenuItem variant="destructive" onSelect={onRemove}>
+              <Trash2 className="size-4" />
+              Remover
+            </DropdownMenuItem>
+          )}
+        </DropdownMenuContent>
+      </DropdownMenu>
+
+      <Sheet open={sheetOpen} onOpenChange={setSheetOpen}>
+        <SheetTrigger asChild>
+          <Button
+            type="button"
+            size="icon"
+            variant="ghost"
+            className="sm:hidden"
+            aria-label={`Abrir ações para ${item.title}`}
+          >
+            <MoreVertical className="size-4" />
+          </Button>
+        </SheetTrigger>
+        <SheetContent side="bottom" className="pb-8">
+          <SheetHeader>
+            <SheetTitle className="truncate pr-14">{item.title}</SheetTitle>
+            <SheetDescription>Ações da fila</SheetDescription>
+          </SheetHeader>
+          <div className="flex flex-col gap-1 px-4">
+            {canReorder && (
+              <>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  className="justify-start gap-2"
+                  disabled={busy}
+                  onClick={() => closeThen(onMoveToFront)}
+                >
+                  <SkipForward className="size-4" />
+                  Tocar em seguida
+                </Button>
+              </>
+            )}
+            {canReplace && (
+              <Button asChild variant="ghost" className="justify-start gap-2">
+                <Link href={`/salas/${roomCode}/buscar?trocar=${item.id}`}>
+                  <Repeat2 className="size-4" />
+                  Trocar música
+                </Link>
+              </Button>
+            )}
+            <Button
+              type="button"
+              variant="ghost"
+              className="justify-start gap-2"
+              onClick={() => closeThen(onCopyLink)}
+            >
+              <Copy className="size-4" />
+              Copiar link
+            </Button>
+            {canRemove && (
+              <Button
+                type="button"
+                variant="ghost"
+                className="text-destructive hover:text-destructive justify-start gap-2"
+                onClick={() => closeThen(onRemove)}
+              >
+                <Trash2 className="size-4" />
+                Remover
+              </Button>
+            )}
+          </div>
+        </SheetContent>
+      </Sheet>
+    </>
   );
 }
 
@@ -588,32 +871,110 @@ type QueueRowProps = {
   arrows?: ReactNode;
   /** Props do `useSortable` quando a linha é arrastável. */
   sortable?: { ref: (node: HTMLLIElement | null) => void; style?: CSSProperties };
+  /** Swipe para a esquerda remove (com desfazer). Só quando a pessoa pode remover. */
+  onSwipeRemove?: () => void;
 };
 
-function QueueRow({ item, meta, trailing, handle, arrows, sortable }: QueueRowProps) {
+function QueueRow({
+  item,
+  meta,
+  trailing,
+  handle,
+  arrows,
+  sortable,
+  onSwipeRemove,
+}: QueueRowProps) {
   const view = queueStatusView(item.status);
+  const [offset, setOffset] = useState(0);
+  const startRef = useRef<{ x: number; y: number } | null>(null);
+  const offsetRef = useRef(0);
+
+  function handleTouchStart(event: TouchEvent<HTMLLIElement>) {
+    if (!onSwipeRemove) return;
+    const touch = event.touches[0];
+    if (!touch) return;
+    startRef.current = { x: touch.clientX, y: touch.clientY };
+    offsetRef.current = 0;
+  }
+
+  function handleTouchMove(event: TouchEvent<HTMLLIElement>) {
+    const start = startRef.current;
+    const touch = event.touches[0];
+    if (!onSwipeRemove || !start || !touch) return;
+    const dx = touch.clientX - start.x;
+    const dy = touch.clientY - start.y;
+    // Só assume o gesto quando ele é claramente horizontal; do contrário, deixa
+    // o scroll vertical da lista em paz.
+    if (Math.abs(dx) <= Math.abs(dy)) return;
+    const next = Math.max(-96, Math.min(0, dx));
+    offsetRef.current = next;
+    setOffset(next);
+  }
+
+  function handleTouchEnd() {
+    if (!onSwipeRemove) return;
+    startRef.current = null;
+    if (offsetRef.current <= -64) {
+      onSwipeRemove();
+    }
+    offsetRef.current = 0;
+    setOffset(0);
+  }
+
   return (
     <li
       ref={sortable?.ref}
       style={sortable?.style}
-      className={`border-border flex items-center gap-3 rounded-xl border p-2 ${
-        view.isPlaying ? "border-success/50 bg-success/5" : ""
-      }`}
+      onTouchStart={handleTouchStart}
+      onTouchMove={handleTouchMove}
+      onTouchEnd={handleTouchEnd}
+      onTouchCancel={handleTouchEnd}
+      className="relative overflow-hidden rounded-xl"
     >
-      {handle}
-      <span className="text-muted-foreground font-mono text-xs font-semibold">
-        #{item.position}
-      </span>
-      <div className="min-w-0 flex-1">
-        <p className="truncate text-sm font-medium">{item.title}</p>
-        <p className="text-muted-foreground text-xs">{meta}</p>
+      {onSwipeRemove && (
+        <div className="bg-destructive/10 text-destructive pointer-events-none absolute inset-y-0 right-0 flex w-24 items-center justify-center gap-1 text-xs font-medium">
+          <Trash2 className="size-4" />
+          Remover
+        </div>
+      )}
+      <div
+        className={`border-border bg-card relative z-10 flex items-center gap-2 rounded-xl border p-2 sm:gap-3 ${
+          view.isPlaying ? "border-success/50 bg-success/5" : ""
+        } ${offset === 0 ? "transition-transform duration-200" : ""}`}
+        style={{ transform: offset === 0 ? undefined : `translateX(${offset}px)` }}
+      >
+        {handle}
+        <div className="bg-muted relative aspect-video w-14 shrink-0 overflow-hidden rounded-md sm:w-20">
+          {item.thumbnail_url ? (
+            // eslint-disable-next-line @next/next/no-img-element -- host externo (YouTube), sem optimize
+            <img
+              src={item.thumbnail_url}
+              alt=""
+              loading="lazy"
+              className="h-full w-full object-cover"
+            />
+          ) : (
+            <div className="text-muted-foreground flex h-full w-full items-center justify-center">
+              <Music2 className="size-4" />
+            </div>
+          )}
+        </div>
+        <span className="text-muted-foreground font-mono text-xs font-semibold max-sm:hidden">
+          #{item.position}
+        </span>
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-sm font-medium">{item.title}</p>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <p className="text-muted-foreground truncate text-xs">{meta}</p>
+            <Badge variant={view.variant} className="shrink-0 text-xs">
+              {view.isPlaying && <Clock className="size-3" />}
+              {view.label}
+            </Badge>
+          </div>
+        </div>
+        {arrows}
+        {trailing}
       </div>
-      <Badge variant={view.variant} className="shrink-0 text-xs">
-        {view.isPlaying && <Clock className="size-3" />}
-        {view.label}
-      </Badge>
-      {arrows}
-      {trailing}
     </li>
   );
 }
@@ -666,7 +1027,7 @@ function SortableQueueRow({
         </button>
       }
       arrows={
-        <div className="flex shrink-0 items-center">
+        <div className="hidden shrink-0 items-center sm:flex">
           <Button
             type="button"
             size="icon"

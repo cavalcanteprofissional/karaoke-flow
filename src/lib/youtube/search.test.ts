@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 
 import { YouTubeApiError } from "./errors";
-import { parseIso8601Duration, searchYouTube } from "./search";
+import {
+  parseIso8601Duration,
+  resolveYouTubeVideo,
+  searchYouTube,
+  searchYouTubePage,
+} from "./search";
 
 const API_KEY = "AIzaSy-TEST";
 
@@ -79,7 +84,10 @@ describe("searchYouTube", () => {
       title: "Música AAA",
       thumbnailUrl: "https://img.youtube.com/vi/AAA/mqdefault.jpg",
       channelTitle: "Canal Padrão",
+      channelId: null,
+      publishedAt: null,
       durationSeconds: 225,
+      viewCount: null,
     });
     expect(results[1].durationSeconds).toBe(5);
 
@@ -174,5 +182,146 @@ describe("searchYouTube", () => {
     expect(results).toHaveLength(120);
     expect(videoCalls).toBe(3);
     expect(results[119].durationSeconds).toBe(60);
+  });
+});
+
+describe("searchYouTubePage", () => {
+  it("repassa filtros, página e devolve nextPageToken", async () => {
+    const urls: string[] = [];
+    const fetchFn = (input: string | URL | Request) => {
+      const url = String(input);
+      urls.push(url);
+      if (url.includes("/search")) {
+        return Promise.resolve(
+          jsonResponse({ ...(searchPayload(["AAA"]) as object), nextPageToken: "NEXT" })
+        );
+      }
+      return Promise.resolve(
+        jsonResponse({
+          items: [
+            {
+              id: "AAA",
+              contentDetails: { duration: "PT1M" },
+              statistics: { viewCount: "1234" },
+            },
+          ],
+        })
+      );
+    };
+
+    const page = await searchYouTubePage({
+      query: "kate bush",
+      apiKey: API_KEY,
+      maxResults: 25,
+      pageToken: "TOKEN",
+      filters: { duration: "medium", order: "viewCount" },
+      fetchFn,
+    });
+
+    const searchUrl = new URL(urls.find((u) => u.includes("/search")) as string);
+    expect(searchUrl.searchParams.get("videoDuration")).toBe("medium");
+    expect(searchUrl.searchParams.get("order")).toBe("viewCount");
+    expect(searchUrl.searchParams.get("pageToken")).toBe("TOKEN");
+    expect(searchUrl.searchParams.get("maxResults")).toBe("25");
+    expect(page.nextPageToken).toBe("NEXT");
+    expect(page.results[0].viewCount).toBe(1234);
+  });
+
+  it("aplica ranking karaokê-first quando o filtro está ligado", async () => {
+    const fetchFn = (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes("/search")) {
+        return Promise.resolve(
+          jsonResponse({
+            items: [
+              { id: { videoId: "AAA" }, snippet: { title: "Evidências ao vivo" } },
+              { id: { videoId: "BBB" }, snippet: { title: "Evidências karaokê" } },
+            ],
+          })
+        );
+      }
+      return Promise.resolve(jsonResponse({ items: [] }));
+    };
+
+    const page = await searchYouTubePage({
+      query: "evidencias",
+      apiKey: API_KEY,
+      filters: { karaoke: true },
+      fetchFn,
+    });
+
+    expect(page.results.map((v) => v.videoId)).toEqual(["BBB", "AAA"]);
+  });
+});
+
+describe("resolveYouTubeVideo", () => {
+  it("resolve um vídeo e traz duração/views", async () => {
+    const fetchFn = () =>
+      Promise.resolve(
+        jsonResponse({
+          items: [
+            {
+              id: "AAA",
+              snippet: {
+                title: "Música",
+                channelTitle: "Canal",
+                channelId: "CH1",
+                publishedAt: "2026-01-01T00:00:00Z",
+                thumbnails: { medium: { url: "https://img/AAA.jpg" } },
+              },
+              contentDetails: { duration: "PT3M" },
+              statistics: { viewCount: "99" },
+              status: { embeddable: true },
+            },
+          ],
+        })
+      );
+
+    const result = await resolveYouTubeVideo({
+      videoId: "AAA",
+      apiKey: API_KEY,
+      fetchFn,
+    });
+
+    expect(result.status).toBe("ok");
+    if (result.status !== "ok") return;
+    expect(result.video).toMatchObject({
+      videoId: "AAA",
+      title: "Música",
+      durationSeconds: 180,
+      viewCount: 99,
+    });
+  });
+
+  it("recusa vídeo não incorporável", async () => {
+    const fetchFn = () =>
+      Promise.resolve(
+        jsonResponse({
+          items: [
+            {
+              id: "AAA",
+              snippet: { title: "Música" },
+              status: { embeddable: false },
+            },
+          ],
+        })
+      );
+
+    const result = await resolveYouTubeVideo({
+      videoId: "AAA",
+      apiKey: API_KEY,
+      fetchFn,
+    });
+    expect(result.status).toBe("not_embeddable");
+  });
+
+  it("devolve not_found quando o YouTube não traz item", async () => {
+    const fetchFn = () => Promise.resolve(jsonResponse({ items: [] }));
+    const result = await resolveYouTubeVideo({
+      videoId: "AAA",
+      apiKey: API_KEY,
+      fetchFn,
+    });
+    expect(result.status).toBe("not_found");
   });
 });

@@ -1,7 +1,7 @@
 # Karaokê Watch Party
 
 <p align="center">
-  <img src="./docs/design/evidencias-visual-2026-10-15/home-1440-novo.png" alt="Tela inicial do Karaokê Watch Party" width="100%" />
+  <img src="./docs/assets/readme/home-1440.png" alt="Tela inicial do Karaokê Watch Party" width="100%" />
   <br />
   <sub>Prévia da interface · captura de 15/10/2026</sub>
 </p>
@@ -54,7 +54,7 @@ O **Karaokê Watch Party** digitaliza a noite de karaokê em bares e restaurante
 
 | Mobile | TV / kiosk |
 | :---: | :---: |
-| <img src="./docs/design/evidencias-visual-2026-10-15/01-home-375.png" alt="Tela inicial no celular" width="240" /> | <img src="./docs/design/evidencias-visual-2026-10-15/13-player-live-1920.png" alt="Player ao vivo na TV" width="680" /> |
+| <img src="./docs/assets/readme/home-375.png" alt="Tela inicial no celular" width="240" /> | <img src="./docs/assets/readme/player-tv-1920.png" alt="Player ao vivo na TV" width="680" /> |
 
 <sub>Capturas de referência do design system (15/10/2026). A interface continua evoluindo.</sub>
 
